@@ -124,7 +124,7 @@ def router_for(agent, config, authenticate):
                         if chunk.get('type') == 'token':
                             await turn_send(dict(type='token', text=chunk.get('text', '')))
                         elif chunk.get('type') == 'done':
-                            stats = turn_stats(chunk.get('model_trace'))
+                            stats = turn_stats(chunk.get('model_trace'), chunk.get('brain_trace'))
                             await turn_send(dict(
                                 type='done',
                                 text=chunk.get('text', ''),
@@ -319,7 +319,7 @@ def router_for(agent, config, authenticate):
                                     await speech.feed(chunk.get('text', ''))
                             if chunk.get('type') == 'done':
                                 response = chunk.get('text', '')
-                                stats = turn_stats(chunk.get('model_trace'))
+                                stats = turn_stats(chunk.get('model_trace'), chunk.get('brain_trace'))
                                 await turn_send(dict(
                                     type='done',
                                     text=response,

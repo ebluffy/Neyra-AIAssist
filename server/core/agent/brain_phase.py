@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+from contextvars import ContextVar
 from typing import Any, Optional
 
 from core.agent.model_trace import invoke
@@ -13,6 +15,9 @@ from core.agent.reply_postprocess import extract_think_blocks
 from core.text_resources import message_text, prompt_text
 
 logger = logging.getLogger("neyra.agent.brain_phase")
+
+# Публичный след текущего brain-хода для UI; не входит в model_trace/report.
+BRAIN_TRACE: ContextVar[Optional[dict]] = ContextVar("neyra_public_brain_trace", default=None)
 
 
 class BrainPhaseError(RuntimeError):
@@ -47,6 +52,172 @@ def _brain_tool_loop_enabled(agent: Any, turn_tools: dict[str, Any]) -> bool:
     return False
 
 
+def _response_reasoning_text(response: Any) -> str:
+    """Provider reasoning for the UI: native ``reasoning_content`` or typed parts.
+
+    Only the brain lane is collected; talk reasoning stays hidden as before.
+    """
+    parts: list[str] = []
+    extra = getattr(response, "additional_kwargs", None)
+    if isinstance(extra, dict):
+        for key in ("reasoning_content", "reasoning"):
+            value = extra.get(key)
+            if isinstance(value, str) and value.strip():
+                parts.append(value.strip())
+    content = getattr(response, "content", None)
+    if isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if not str(part.get("type") or "").lower().startswith("reasoning"):
+                continue
+            value = part.get("reasoning") or part.get("text") or ""
+            if isinstance(value, str) and value.strip():
+                parts.append(value.strip())
+    return "\n\n".join(parts)
+
+
+def _collect_reasoning(bucket: list[str], text: str) -> None:
+    text = (text or "").strip()
+    if text and text not in bucket:
+        bucket.append(text)
+
+
+_SENSITIVE_ARG_RE = re.compile(
+    r"(api[_-]?key|secret|token|password|passwd|authorization|cookie|credential|text|content|body)",
+    re.I,
+)
+
+
+_URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)[^/\s:@]+(?::[^/\s@]*)?@", re.I)
+_URL_SECRET_RE = re.compile(
+    r"([?&](?:token|key|api[_-]?key|access_token|refresh_token|auth|signature|sig|password)=)[^&\s#]+",
+    re.I,
+)
+_ASSIGN_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9])([A-Za-z0-9_-]{0,40}(?:authorization|password|passwd|api[_-]?key|secret|token|auth))"
+    r"(\s*[=:]\s*)([^\s,;]+)",
+    re.I,
+)
+_FLAG_SECRET_RE = re.compile(
+    r"(?i)(--?[A-Za-z0-9_-]{0,40}(?:authorization|password|passwd|api[_-]?key|secret|token|auth)"
+    r"(?:\s+|=))([^\s,;]+)",
+)
+_AUTH_HEADER_RE = re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+")
+_BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
+_FLAG_ONLY_RE = re.compile(
+    r"(?i)^--?[A-Za-z0-9_-]{0,40}(?:authorization|password|passwd|api[_-]?key|secret|token|auth)$"
+)
+_SECRET_TOKEN_RE = re.compile(r"\b(?:sk|gsk|ghp|github_pat|xoxb|xoxp|pk)[_-][A-Za-z0-9_-]{8,}\b")
+
+
+_REDACT_SCAN_LIMIT = 400
+
+
+def _redact_text(value: str) -> str:
+    """Секрет может быть в значении, а не в имени ключа: URL, shell, Bearer."""
+    # Показываем максимум 120 символов, поэтому сканировать 80 КБ base64 нет смысла.
+    value = value[:_REDACT_SCAN_LIMIT]
+    value = _URL_USERINFO_RE.sub(r"\1***@", value)
+    value = _URL_SECRET_RE.sub(r"\1***", value)
+    value = _AUTH_HEADER_RE.sub(r"\1***", value)
+    value = _ASSIGN_SECRET_RE.sub(r"\1\2***", value)
+    value = _FLAG_SECRET_RE.sub(r"\1***", value)
+    value = _BEARER_RE.sub(r"\1***", value)
+    return _SECRET_TOKEN_RE.sub("***", value)
+
+
+def _redact_value(key: str, value: Any) -> Any:
+    if _SENSITIVE_ARG_RE.search(str(key)):
+        return "***"
+    if isinstance(value, str):
+        return _redact_text(value)
+    if isinstance(value, dict):
+        return {k: _redact_value(str(k), v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        redacted: list = []
+        hide_next = False
+        for item in value:
+            if hide_next:
+                redacted.append("***")
+                hide_next = False
+                continue
+            if isinstance(item, str) and _FLAG_ONLY_RE.match(item.strip()):
+                redacted.append(item)
+                hide_next = True
+                continue
+            redacted.append(_redact_value("", item))
+        return redacted
+    return value
+
+
+def _tool_detail(args: dict) -> str:
+    parts: list[str] = []
+    for key, value in args.items():
+        redacted = _redact_value(str(key), value)
+        if isinstance(redacted, str) and redacted == "***":
+            parts.append(f"{key}=***")
+            continue
+        if isinstance(redacted, (str, int, float, bool)) or redacted is None:
+            raw = str(redacted)
+        else:
+            try:
+                raw = json.dumps(redacted, ensure_ascii=False)
+            except (TypeError, ValueError):
+                raw = str(redacted)
+        parts.append(f"{key}={raw[:120]}")
+    return ", ".join(parts)[:300]
+
+
+def _tool_status(out: Any) -> str:
+    text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+    stripped = text.strip()
+    # _execute_tool возвращает обычные строки на ошибках; не показываем их «готово».
+    if stripped.startswith(("Ошибка инструмента", "Инструмент '", "Инструмент \"")):
+        return "error"
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return "ok"
+    if isinstance(data, dict):
+        status = str(data.get("status") or "").strip().lower()
+        if status in {"error", "failed", "failure", "unavailable", "denied",
+                      "blocked", "invalid_draft", "rejected", "cancelled", "canceled"}:
+            return "error"
+        if status in {"unknown", "timeout"}:
+            return "unknown"
+    return "ok"
+
+
+def _record_tool(
+    trace: Optional[dict],
+    name: str,
+    args: dict,
+    out: Any,
+    duration_ms: float,
+) -> None:
+    if trace is None:
+        return
+    tools = trace.setdefault("tools", [])
+    if len(tools) >= 24:
+        return
+    tools.append({
+        "name": name[:120],
+        "status": _tool_status(out),
+        "detail": _tool_detail(args),
+        "duration_ms": round(max(0.0, duration_ms), 1),
+    })
+
+
+def _flush_reasoning(trace: Optional[dict], bucket: list[str], extra: str = "") -> None:
+    if trace is None:
+        return
+    _collect_reasoning(bucket, extra)
+    text = "\n\n".join(bucket).strip()[:8000]
+    if text:
+        trace["reasoning"] = text
+
+
 async def run_brain_tool_phase(
     agent: Any,
     *,
@@ -63,6 +234,7 @@ async def run_brain_tool_phase(
     from langchain_core.messages import AIMessage as LC_AIMessage
     from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
+    trace = BRAIN_TRACE.get()
     parts: list[str] = []
     um = (user_message or "").strip()
     if um:
@@ -131,6 +303,7 @@ async def run_brain_tool_phase(
         brain_llm = agent.llm_brain.bind(max_tokens=cap)
 
     tool_attempts = 0
+    reasoning_parts: list[str] = []
     try:
         if not use_tool_loop:
             response = await invoke(agent, brain_llm, messages, lane="brain", purpose="routing", images=bool(vision_images), invoker=agent._ainvoke_text_with_fallback)
@@ -140,7 +313,15 @@ async def run_brain_tool_phase(
             text = message_content_to_text(
                 response.content if hasattr(response, "content") else response
             )
-            return extract_think_blocks(text)[0].strip()
+            clean, thoughts = extract_think_blocks(text)
+            if trace is not None:
+                _collect_reasoning(reasoning_parts, _response_reasoning_text(response))
+                _collect_reasoning(reasoning_parts, thoughts)
+                _flush_reasoning(trace, reasoning_parts)
+                plan = clean.strip()[:4000]
+                if plan:
+                    trace["plan"] = plan
+            return clean.strip()
 
         bound_names = set(turn_tools)
         bound = brain_llm.bind_tools(list(turn_tools.values()))
@@ -175,6 +356,7 @@ async def run_brain_tool_phase(
                 stop_reason = "wall_clock_budget"
                 break
             agent._log_model_route(agent._extract_model_name(response), lane="brain")
+            _collect_reasoning(reasoning_parts, _response_reasoning_text(response))
             tcalls = getattr(response, "tool_calls", None) if isinstance(response, LC_AIMessage) else None
             if not tcalls:
                 break
@@ -193,6 +375,7 @@ async def run_brain_tool_phase(
                 if not tname:
                     continue
                 tool_attempts += 1
+                tool_started = time.monotonic()
                 if tname in desktop_tools:
                     if loop_limits:
                         remaining = loop_limits["max_seconds"] - (time.monotonic() - started)
@@ -210,6 +393,7 @@ async def run_brain_tool_phase(
                     out = '{"status":"unavailable"}'
                 else:
                     out = await agent._execute_tool(tname, **args)
+                _record_tool(trace, tname, args, out, (time.monotonic() - tool_started) * 1000)
                 messages.append(ToolMessage(content=out, tool_call_id=tid, name=tname))
             if desktop_turn is not None and desktop_turn.images:
                 messages.append(await _screenshot_message(agent, desktop_turn))
@@ -219,6 +403,7 @@ async def run_brain_tool_phase(
                          desktop_turn)
         if stop_reason or (response is not None and getattr(response, "tool_calls", None) and step >= max_tool_steps):
             observed = [message for message in messages if isinstance(message, ToolMessage)]
+            _flush_reasoning(trace, reasoning_parts)
             return json.dumps({
                 "tool_budget_exhausted": True,
                 "stop_reason": stop_reason or "step_budget",
@@ -232,13 +417,22 @@ async def run_brain_tool_phase(
         if response is None:
             response = await invoke(agent, brain_llm, messages, lane="brain", purpose="summary", images=bool(vision_images), invoker=agent._ainvoke_text_with_fallback)
             agent._log_model_route(agent._extract_model_name(response), lane="brain")
+            _collect_reasoning(reasoning_parts, _response_reasoning_text(response))
         from core.llm.message_content import message_content_to_text
 
         text = message_content_to_text(
             response.content if hasattr(response, "content") else response
         )
-        return extract_think_blocks(text)[0].strip()
+        clean, thoughts = extract_think_blocks(text)
+        if trace is not None:
+            _collect_reasoning(reasoning_parts, thoughts)
+            _flush_reasoning(trace, reasoning_parts)
+            plan = clean.strip()[:4000]
+            if plan:
+                trace["plan"] = plan
+        return clean.strip()
     except Exception as e:
+        _flush_reasoning(trace, reasoning_parts)
         executed = tool_attempts > 0 or any(isinstance(message, ToolMessage) for message in messages)
         if desktop_turn is not None and bool(getattr(desktop_turn, "outcome_unknown", False)):
             executed = True

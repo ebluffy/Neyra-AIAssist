@@ -324,6 +324,11 @@ describe('POST /api/chat WebSocket → SSE bridge (no network)', () => {
           brain: { calls: 1, duration_ms: 1200, model: 'opencode-go/deepseek-v4.1-flash' },
           talk: { calls: 1, duration_ms: 1600, model: 'opencode/qwen3.8-27b', output_tokens: 40 },
         },
+        trace: {
+          mode: 'tool_intent',
+          plan: 'открыть хром',
+          tools: [{ name: 'client.open_app', status: 'ok', detail: 'app=chrome', duration_ms: 90 }],
+        },
       },
     });
     const text = await response.text();
@@ -340,6 +345,11 @@ describe('POST /api/chat WebSocket → SSE bridge (no network)', () => {
       lanes: {
         talk: { calls: 1, duration_ms: 1600, model: 'opencode/qwen3.8-27b', output_tokens: 40 },
         brain: { calls: 1, duration_ms: 1200, model: 'opencode-go/deepseek-v4.1-flash' },
+      },
+      trace: {
+        mode: 'tool_intent',
+        plan: 'открыть хром',
+        tools: [{ name: 'client.open_app', status: 'ok', detail: 'app=chrome', duration_ms: 90 }],
       },
     });
   });
@@ -450,9 +460,16 @@ describe('POST /api/chat WebSocket → SSE bridge (no network)', () => {
       code: 'chat_error',
       message: 'RAW_DATABASE_EXCEPTION: column missing at /opt/neyra/core.py line 42',
       model_trace: { raw: 'trace_info' },
+      turn_stats: {
+        duration_ms: 900,
+        llm_ms: 400,
+        lanes: { brain: { calls: 1, duration_ms: 400 } },
+        trace: { reasoning: 'проверяю', tools: [{ name: 'web_search', status: 'ok' }] },
+      },
     });
 
     const responseText = await response.text();
+    expect(responseText).toContain('"trace":{"reasoning":"проверяю"');
     expect(responseText).not.toContain('RAW_DATABASE_EXCEPTION');
     expect(responseText).not.toContain('model_trace');
     expect(responseText).not.toContain('trace_info');

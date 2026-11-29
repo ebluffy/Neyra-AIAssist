@@ -64,11 +64,38 @@ function sseStatsResponse(): Response {
       brain: { calls: 1, duration_ms: 3100, model: 'opencode-go/deepseek-v4.1-flash' },
       talk: { calls: 1, duration_ms: 2600, model: 'opencode/qwen3.8-27b', output_tokens: 240 },
     },
+    trace: {
+      mode: 'deep_think',
+      reasoning: 'проверяю погоду',
+      plan: 'открыть хром',
+      tools: [{ name: 'client.open_app', status: 'ok', detail: 'app=chrome', duration_ms: 90 }],
+    },
   };
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new TextEncoder().encode('data: {"type":"token","text":"готово"}\n\n'));
       controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'done', text: 'готово', turn_stats: stats, history_saved: true })}\n\n`));
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function sseErrorWithTraceResponse(): Response {
+  const stats = {
+    duration_ms: 900,
+    llm_ms: 400,
+    lanes: { brain: { calls: 1, duration_ms: 400 } },
+    trace: { reasoning: 'проверяю', tools: [{ name: 'web_search', status: 'ok', detail: 'query=погода' }] },
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({
+        type: 'error',
+        code: 'brain_unavailable',
+        message: 'Не удалось выполнить действие.',
+        turn_stats: stats,
+      })}\n\n`));
       controller.close();
     },
   });
@@ -153,6 +180,36 @@ describe('ChatView conversation', () => {
     expect(screen.getByText('Qwen3.8 27b')).toBeTruthy();
     expect(screen.getByText('Мозг')).toBeTruthy();
     expect(screen.getByText('Разговор')).toBeTruthy();
+    expect(screen.getByText('Размышление')).toBeTruthy();
+    fireEvent.click(screen.getByText('Размышление'));
+    expect(screen.getByText('Deep Think')).toBeTruthy();
+    expect(screen.getByText('проверяю погоду')).toBeTruthy();
+    expect(screen.getByText('Открытие приложения')).toBeTruthy();
+    const chatId = resolveChatId(sessionStorage, resolveTabKey(window), 'u1');
+    const cached = window.localStorage.getItem(`neyra:thread-messages:u1:${chatId}`) || '';
+    expect(cached).toContain('8400');
+    expect(cached).not.toContain('trace');
+    expect(cached).not.toContain('проверяю погоду');
+    window.localStorage.removeItem(`neyra:thread-messages:u1:${chatId}`);
+    window.localStorage.removeItem('neyra:threads:u1');
+  });
+
+  it('keeps the reasoning panel on a failed brain turn', async () => {
+    const fetchMock = vi.fn(async () => sseErrorWithTraceResponse());
+    stubFetch(fetchMock);
+    render(<ChatView user={{ id: 'u-fail', email: 'fail@example.com', name: 'Фейл', role: 'user' }} />);
+
+    const input = screen.getByPlaceholderText(ru.placeholder);
+    fireEvent.change(input, { target: { value: 'сделай действие' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(await screen.findByText('Не удалось выполнить действие.')).toBeTruthy();
+    expect(screen.getByText('Размышление')).toBeTruthy();
+    fireEvent.click(screen.getByText('Размышление'));
+    expect(screen.getByText('проверяю')).toBeTruthy();
+    expect(screen.getByText('Поиск в интернете')).toBeTruthy();
+    const chatId = resolveChatId(sessionStorage, resolveTabKey(window), 'u-fail');
+    window.localStorage.removeItem(`neyra:thread-messages:u-fail:${chatId}`);
+    window.localStorage.removeItem('neyra:threads:u-fail');
   });
 
   it('drops corrupt stats from localStorage instead of crashing the chat', async () => {
