@@ -128,6 +128,7 @@ async def iter_chat_stream(
             vision_images=vision_images,
         )
         brain_context = ""
+        brain_trace: dict = {}
         if not run_brain:
             logger.debug("Brain skipped | reason=%s", brain_reason)
             if tools_available(agent):
@@ -135,19 +136,26 @@ async def iter_chat_stream(
 
                 brain_context = prompt_text("talk.tools_not_called")
         else:
+            brain_trace["mode"] = brain_reason
             if progress:
                 yield {"type": "phase", "phase": "deep_think" if deep_think else "plan"}
             try:
-                brain_context = await agent._run_brain_tool_phase(
-                    user_message=user_message,
-                    speaker_label=prep.speaker_label,
-                    vision_caption=caption_ok or None,
-                    vision_images=vision_images if prep.brain_native_vis else None,
-                    brain_system=prep.brain_sys,
-                    **({"context_data": prep.brain_data} if getattr(prep, "brain_data", "") else {}),
-                    **({"discord_context": prep.discord_context} if getattr(prep, "discord_context", None) is not None else {}),
-                    lyrics_mode=prep.lyrics_mode,
-                )
+                from core.agent.brain_phase import BRAIN_TRACE
+
+                trace_token = BRAIN_TRACE.set(brain_trace)
+                try:
+                    brain_context = await agent._run_brain_tool_phase(
+                        user_message=user_message,
+                        speaker_label=prep.speaker_label,
+                        vision_caption=caption_ok or None,
+                        vision_images=vision_images if prep.brain_native_vis else None,
+                        brain_system=prep.brain_sys,
+                        **({"context_data": prep.brain_data} if getattr(prep, "brain_data", "") else {}),
+                        **({"discord_context": prep.discord_context} if getattr(prep, "discord_context", None) is not None else {}),
+                        lyrics_mode=prep.lyrics_mode,
+                    )
+                finally:
+                    BRAIN_TRACE.reset(trace_token)
             except Exception as e:
                 err_str = (str(e) or "").strip() or type(e).__name__
                 # A tool-loop may have already changed the PC/memory before it failed.
@@ -168,6 +176,7 @@ async def iter_chat_stream(
                         "code": "brain_unavailable",
                         "text": message_text("brain.partial") if tools_executed else BRAIN_DOWN_USER_MESSAGE,
                         "sounds": ["bruh"],
+                        "brain_trace": brain_trace,
                     }
                     return
                 from core.text_resources import prompt_text
@@ -425,6 +434,7 @@ async def iter_chat_stream(
             "sounds": sounds,
             "thoughts": thoughts,
             "raw": raw_response,
+            "brain_trace": brain_trace,
         }
     finally:
         try:

@@ -269,8 +269,19 @@ def test_ws_done_has_safe_turn_stats_without_raw_trace(tmp_path):
         ],
     }
 
+    brain_trace = {
+        "mode": "tool_intent",
+        "reasoning": "сначала проверю память",
+        "plan": "открыть хром",
+        "tools": [
+            {"name": "web_search", "status": "ok", "detail": "query=погода", "duration_ms": 12.0},
+            {"name": "client.open_app", "status": "error", "detail": "app=chrome"},
+        ],
+        "private": "secret",
+    }
+
     async def fake_stream(*args, **kwargs):
-        yield {"type": "done", "text": "ok", "sounds": [], "model_trace": trace}
+        yield {"type": "done", "text": "ok", "sounds": [], "model_trace": trace, "brain_trace": brain_trace}
 
     agent.chat_stream = fake_stream
     try:
@@ -286,8 +297,55 @@ def test_ws_done_has_safe_turn_stats_without_raw_trace(tmp_path):
                 assert event["turn_stats"]["lanes"]["brain"]["duration_ms"] == 3100
                 assert event["turn_stats"]["lanes"]["talk"]["output_tokens"] == 240
                 assert event["turn_stats"]["tokens_per_second"] == 92.3
+                assert event["turn_stats"]["trace"] == {
+                    "mode": "tool_intent",
+                    "reasoning": "сначала проверю память",
+                    "plan": "открыть хром",
+                    "tools": [
+                        {"name": "web_search", "status": "ok", "detail": "query=погода", "duration_ms": 12.0},
+                        {"name": "client.open_app", "status": "error", "detail": "app=chrome"},
+                    ],
+                }
                 assert "model_trace" not in event
                 assert "secret" not in str(event)
+    finally:
+        agent.memory_hub.close()
+
+
+def test_ws_error_keeps_brain_trace_stats(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path)
+    trace = {"duration_ms": 900, "calls": [{"lane": "brain", "duration_ms": 400}]}
+    brain_trace = {
+        "reasoning": "проверяю",
+        "plan": "открыть хром",
+        "tools": [{"name": "web_search", "status": "ok", "detail": "query=погода"}],
+    }
+
+    async def fake_stream(*args, **kwargs):
+        yield {
+            "type": "error",
+            "code": "brain_unavailable",
+            "text": "brain down",
+            "model_trace": trace,
+            "brain_trace": brain_trace,
+        }
+
+    agent.chat_stream = fake_stream
+    try:
+        with TestClient(_ws_app(agent, tmp_path)) as client:
+            with client.websocket_connect(
+                "/v1/ws/chat", headers={"Authorization": "Bearer offline-admin-token"}
+            ) as ws:
+                assert ws.receive_json()["type"] == "hello"
+                ws.send_json({"type": "chat", "text": "hello"})
+                event = ws.receive_json()
+                assert event["type"] == "error"
+                assert event["turn_stats"]["trace"]["reasoning"] == "проверяю"
+                assert event["turn_stats"]["trace"]["tools"][0]["name"] == "web_search"
     finally:
         agent.memory_hub.close()
 

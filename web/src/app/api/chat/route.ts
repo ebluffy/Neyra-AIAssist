@@ -463,11 +463,13 @@ export async function POST(request: Request) {
         const safeMessage = USER_FACING_CORE_CODES.has(rawCode) && coreMessage
           ? coreMessage
           : getSafeErrorMessage(rawCode);
+        const errorStats = TurnStatsSchema.safeParse(event.turn_stats);
         void settleAssistant('', 'error', rawCode).then((saved) => {
           const sanitized = SseChatEventSchema.parse({
             type: 'error',
             code: rawCode,
             message: safeMessage,
+            ...(errorStats.success ? { turn_stats: errorStats.data } : {}),
             history_saved: saved,
           });
           emitSanitized(sanitized);

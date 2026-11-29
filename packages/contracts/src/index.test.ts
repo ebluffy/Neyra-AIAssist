@@ -138,12 +138,26 @@ describe('core → BFF: server events', () => {
         talk: { calls: 1, duration_ms: 2600, model: 'talk-model', output_tokens: 200 },
         memory: { calls: 2, duration_ms: 1500, model: 'memory-model' },
       },
+      trace: {
+        mode: 'deep_think',
+        reasoning: 'сначала проверю память',
+        plan: 'открыть хром и найти погоду',
+        tools: [
+          { name: 'client.open_app', status: 'ok', detail: 'app=chrome', duration_ms: 120.4 },
+          { name: 'web_search', status: 'error', detail: 'query=погода' },
+        ],
+      },
     };
     expect(TurnStatsSchema.safeParse(stats).success).toBe(true);
     expect(TurnStatsSchema.safeParse({ ...stats, raw: 'secret' }).success).toBe(false);
+    expect(TurnStatsSchema.safeParse({ ...stats, trace: { ...stats.trace, tools: [{ name: 'x', status: 'done' }] } }).success).toBe(false);
+    expect(TurnStatsSchema.safeParse({ ...stats, trace: { ...stats.trace, extra: 1 } }).success).toBe(false);
     expect(BrowserServerEventSchema.safeParse({ type: 'done', text: 'ok', trace_id: 't', turn_stats: stats }).success).toBe(true);
     expect(KernelServerEventSchema.safeParse({ type: 'done', text: 'ok', trace_id: 't', turn_stats: stats }).success).toBe(true);
     expect(SseChatEventSchema.safeParse({ type: 'done', text: 'ok', turn_stats: stats }).success).toBe(true);
+    expect(BrowserServerEventSchema.safeParse({ type: 'error', code: 'brain_unavailable', trace_id: 't', turn_stats: stats }).success).toBe(true);
+    expect(KernelServerEventSchema.safeParse({ type: 'error', code: 'brain_unavailable', trace_id: 't', turn_stats: stats }).success).toBe(true);
+    expect(SseChatEventSchema.safeParse({ type: 'error', code: 'brain_unavailable', message: 'x', turn_stats: stats }).success).toBe(true);
   });
 
   it('accepts phase, usage in done and stopped', () => {

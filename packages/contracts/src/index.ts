@@ -60,6 +60,24 @@ export const TurnLaneStatsSchema = z.object({
   output_tokens: z.number().int().nonnegative().max(100_000_000).optional(),
 }).strict();
 
+// Публичный след brain-хода: только то, что можно показать пользователю.
+// Полный model_trace остаётся внутренним и в браузер не попадает.
+export const TurnToolTraceSchema = z.object({
+  name: z.string().min(1).max(120),
+  status: z.enum(['ok', 'error', 'unknown']).optional(),
+  detail: z.string().max(300).optional(),
+  duration_ms: z.number().nonnegative().max(86_400_000).optional(),
+}).strict();
+export type TurnToolTrace = z.infer<typeof TurnToolTraceSchema>;
+
+export const TurnTraceSchema = z.object({
+  mode: z.enum(['deep_think', 'tool_intent', 'mode_always', 'native_vision']).optional(),
+  reasoning: z.string().max(8000).optional(),
+  plan: z.string().max(4000).optional(),
+  tools: z.array(TurnToolTraceSchema).max(24).optional(),
+}).strict();
+export type TurnTrace = z.infer<typeof TurnTraceSchema>;
+
 export const TurnStatsSchema = z.object({
   duration_ms: z.number().nonnegative().max(86_400_000),
   llm_ms: z.number().nonnegative().max(86_400_000),
@@ -71,6 +89,7 @@ export const TurnStatsSchema = z.object({
     memory: TurnLaneStatsSchema.optional(),
     vision: TurnLaneStatsSchema.optional(),
   }).strict(),
+  trace: TurnTraceSchema.optional(),
 }).strict();
 export type TurnLaneStats = z.infer<typeof TurnLaneStatsSchema>;
 export type TurnStats = z.infer<typeof TurnStatsSchema>;
@@ -81,7 +100,7 @@ export const SseChatEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thinking'), text: z.string().optional() }).strict(),
   z.object({ type: z.literal('phase'), phase: z.string().min(1).max(40), label: z.string().min(1).max(120).optional() }).strict(),
   z.object({ type: z.literal('done'), text: z.string(), usage: ContextUsageSchema.optional(), turn_stats: TurnStatsSchema.optional(), history_saved: z.boolean().optional() }).strict(),
-  z.object({ type: z.literal('error'), code: z.string(), message: z.string(), history_saved: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal('error'), code: z.string(), message: z.string(), turn_stats: TurnStatsSchema.optional(), history_saved: z.boolean().optional() }).strict(),
 ]);
 export type SseChatEvent = z.infer<typeof SseChatEventSchema>;
 
@@ -228,7 +247,7 @@ export const BrowserServerEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('phase'), phase: z.string().min(1).max(40), label: z.string().min(1).max(120).optional() }).strict(),
   z.object({ type: z.literal('done'), text: z.string(), sounds: z.array(z.unknown()).optional(), usage: ContextUsageSchema.optional(), turn_stats: TurnStatsSchema.optional(), trace_id: z.string() }).strict(),
   z.object({ type: z.literal('stopped'), trace_id: z.string() }).strict(),
-  z.object({ type: z.literal('error'), code: z.string(), message: z.string().optional(), trace_id: z.string() }).strict(),
+  z.object({ type: z.literal('error'), code: z.string(), message: z.string().optional(), turn_stats: TurnStatsSchema.optional(), trace_id: z.string() }).strict(),
 ]);
 export type BrowserServerEvent = z.infer<typeof BrowserServerEventSchema>;
 
@@ -240,7 +259,7 @@ export const KernelServerEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('phase'), phase: z.string().min(1).max(40), label: z.string().min(1).max(120).optional() }).strict(),
   z.object({ type: z.literal('done'), text: z.string(), sounds: z.array(z.unknown()).optional(), usage: ContextUsageSchema.optional(), turn_stats: TurnStatsSchema.optional(), model_trace: z.unknown().optional(), trace_id: z.string() }).strict(),
   z.object({ type: z.literal('stopped'), trace_id: z.string() }).strict(),
-  z.object({ type: z.literal('error'), code: z.string(), message: z.string().optional(), trace_id: z.string(), model_trace: z.unknown().optional() }).strict(),
+  z.object({ type: z.literal('error'), code: z.string(), message: z.string().optional(), turn_stats: TurnStatsSchema.optional(), trace_id: z.string(), model_trace: z.unknown().optional() }).strict(),
 ]);
 export type KernelServerEvent = z.infer<typeof KernelServerEventSchema>;
 

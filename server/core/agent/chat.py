@@ -109,6 +109,7 @@ async def run_chat(
             vision_images=vision_images,
         )
         brain_context = ""
+        brain_trace: dict = {}
         if not run_brain:
             logger.debug("Brain skipped | reason=%s", brain_reason)
             if tools_available(agent):
@@ -116,17 +117,24 @@ async def run_chat(
 
                 brain_context = prompt_text("talk.tools_not_called")
         else:
+            brain_trace["mode"] = brain_reason
             try:
-                brain_context = await agent._run_brain_tool_phase(
-                    user_message=user_message,
-                    speaker_label=prep.speaker_label,
-                    vision_caption=caption_ok or None,
-                    vision_images=vision_images if prep.brain_native_vis else None,
-                    brain_system=prep.brain_sys,
-                    **({"context_data": prep.brain_data} if getattr(prep, "brain_data", "") else {}),
-                    **({"discord_context": prep.discord_context} if getattr(prep, "discord_context", None) is not None else {}),
-                    lyrics_mode=prep.lyrics_mode,
-                )
+                from core.agent.brain_phase import BRAIN_TRACE
+
+                trace_token = BRAIN_TRACE.set(brain_trace)
+                try:
+                    brain_context = await agent._run_brain_tool_phase(
+                        user_message=user_message,
+                        speaker_label=prep.speaker_label,
+                        vision_caption=caption_ok or None,
+                        vision_images=vision_images if prep.brain_native_vis else None,
+                        brain_system=prep.brain_sys,
+                        **({"context_data": prep.brain_data} if getattr(prep, "brain_data", "") else {}),
+                        **({"discord_context": prep.discord_context} if getattr(prep, "discord_context", None) is not None else {}),
+                        lyrics_mode=prep.lyrics_mode,
+                    )
+                finally:
+                    BRAIN_TRACE.reset(trace_token)
             except Exception as e:
                 # A tool-loop may have already changed the PC/memory before it failed:
                 # do not tell talk to retry blindly.
@@ -149,6 +157,7 @@ async def run_chat(
                         "sounds": ["bruh"],
                         "thoughts": "",
                         "raw": "",
+                        "brain_trace": brain_trace,
                     }
                 # Auto tool intent: a planner failure must not kill a normal reply.
                 from core.text_resources import prompt_text
@@ -242,6 +251,7 @@ async def run_chat(
             "sounds": sounds,
             "thoughts": thoughts,
             "raw": raw_response,
+            "brain_trace": brain_trace,
         }
     finally:
         try:

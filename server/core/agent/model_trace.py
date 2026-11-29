@@ -253,7 +253,56 @@ def _nonnegative_number(value) -> float | None:
     return round(number, 1) if number >= 0 else None
 
 
-def turn_stats(report) -> dict | None:
+_TURN_TRACE_MODES = {"deep_think", "tool_intent", "mode_always", "native_vision"}
+_TURN_TRACE_STATUS = {"ok", "error", "unknown"}
+
+
+def _public_brain_trace(raw) -> dict | None:
+    """Whitelisted brain trace for the UI: plan/reasoning/tool names and statuses.
+
+    Raw provider trace and full tool output never leave the server; every field
+    is bounded so one verbose tool cannot bloat ``turn_stats``.
+    """
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    mode = str(raw.get("mode") or "")
+    if mode in _TURN_TRACE_MODES:
+        out["mode"] = mode
+    reasoning = str(raw.get("reasoning") or "").strip()[:8000]
+    if reasoning:
+        out["reasoning"] = reasoning
+    plan = str(raw.get("plan") or "").strip()[:4000]
+    if plan:
+        out["plan"] = plan
+    tools = []
+    for item in raw.get("tools") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:120]
+        if not name:
+            continue
+        entry = {"name": name}
+        status = str(item.get("status") or "").strip()
+        if status in _TURN_TRACE_STATUS:
+            entry["status"] = status
+        detail = str(item.get("detail") or "").strip()[:300]
+        if detail:
+            entry["detail"] = detail
+        duration = _nonnegative_number(item.get("duration_ms"))
+        if duration is not None:
+            entry["duration_ms"] = duration
+        tools.append(entry)
+        if len(tools) >= 24:
+            break
+    if tools:
+        out["tools"] = tools
+    if not (out.get("reasoning") or out.get("plan") or tools):
+        return None
+    return out
+
+
+def turn_stats(report, brain_trace=None) -> dict | None:
     """Safe per-turn timing/usage summary for clients; never includes raw trace."""
     if not isinstance(report, dict):
         return None
@@ -300,6 +349,9 @@ def turn_stats(report) -> dict | None:
         stats["output_tokens"] = output_tokens
         if timed_ms > 0:
             stats["tokens_per_second"] = round(output_tokens / (timed_ms / 1000.0), 1)
+    trace = _public_brain_trace(brain_trace)
+    if trace:
+        stats["trace"] = trace
     return stats
 
 

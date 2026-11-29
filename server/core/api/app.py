@@ -1812,7 +1812,8 @@ def build_app(
         if isinstance(out, dict):
             from core.agent.model_trace import turn_stats
 
-            stats = turn_stats(out.get("model_trace"))
+            brain_trace = out.pop("brain_trace", None)
+            stats = turn_stats(out.get("model_trace"), brain_trace)
             if stats:
                 out = {**out, "turn_stats": stats}
         return {"ok": True, "trace_id": trace_id, "data": out}
@@ -5354,7 +5355,7 @@ def build_app(
                         if len(context_readings) > 256:
                             context_readings.popitem(last=False)
                         usage = context_usage(agent.config, inputs)
-                        stats = turn_stats(chunk.get("model_trace"))
+                        stats = turn_stats(chunk.get("model_trace"), chunk.get("brain_trace"))
                         await websocket.send_json(
                             {
                                 "type": "done",
@@ -5376,8 +5377,17 @@ def build_app(
                             message = provider_rate_limit_message()
                         else:
                             message = public_chat_error({"code": code})
+                        from core.agent.model_trace import turn_stats
+
+                        stats = turn_stats(chunk.get("model_trace"), chunk.get("brain_trace"))
                         await websocket.send_json(
-                            {"type": "error", "code": code, "message": message, "trace_id": trace_id}
+                            {
+                                "type": "error",
+                                "code": code,
+                                "message": message,
+                                **({"turn_stats": stats} if stats else {}),
+                                "trace_id": trace_id,
+                            }
                         )
             except WebSocketDisconnect:
                 raise

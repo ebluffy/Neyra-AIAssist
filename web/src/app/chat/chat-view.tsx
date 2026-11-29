@@ -52,6 +52,7 @@ import {
   type HistoryMessage,
 } from '../../../lib/chat-history';
 import { TurnStatsFooter } from '../../components/chat/turn-stats';
+import { TurnReasoning } from '../../components/chat/turn-reasoning';
 import {
   playModalOpenSound,
   playModalCloseSound,
@@ -76,6 +77,15 @@ export interface ChatMessageItem {
   synced?: boolean;
   /** Легаси-переписка до #105: уже сопоставлена с сервером и больше не участвует в merge. */
   localOnly?: boolean;
+}
+
+/** trace (рассуждение/инструменты) не кэшируем: он может занимать ~19 КБ на ход. */
+export function messagesForCache(messages: ChatMessageItem[]): ChatMessageItem[] {
+  return messages.map((message) => {
+    if (!message.stats?.trace) return message;
+    const { trace, ...stats } = message.stats;
+    return { ...message, stats };
+  });
 }
 
 function historyMessageToChat(item: HistoryMessage): ChatMessageItem {
@@ -629,7 +639,7 @@ export function ChatView({
     try {
       if (messages.length > 0) {
         // Save thread messages
-        window.localStorage.setItem(msgsKey, JSON.stringify(messages));
+        window.localStorage.setItem(msgsKey, JSON.stringify(messagesForCache(messages)));
 
         // Derive thread title from first user message
         const firstUser = messages.find((m) => m.role === 'user')?.content.trim();
@@ -685,7 +695,11 @@ export function ChatView({
           setCustomTitle(null);
         }
       }
-    } catch {}
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+        console.warn('neyra: кэш сообщений не сохранён — localStorage переполнен');
+      }
+    }
     hadMessagesRef.current = messages.length > 0;
   }, [messages, chatId, user?.id, customTitle]);
 
@@ -1291,7 +1305,13 @@ export function ChatView({
               setMessages(prev =>
                 prev.map(m =>
                   m.id === targetAssistantMsgId
-                    ? { ...m, pending: false, error: errMsg, isRetrying: false }
+                    ? {
+                        ...m,
+                        ...(event.turn_stats ? { stats: event.turn_stats } : { stats: undefined }),
+                        pending: false,
+                        error: errMsg,
+                        isRetrying: false,
+                      }
                     : m
                 )
               );
@@ -1665,6 +1685,8 @@ export function ChatView({
                   (() => {
                     const parsed = humanizeErrorMessage(msg.error);
                     return (
+                      <div className="w-full">
+                        {msg.stats?.trace && <TurnReasoning trace={msg.stats.trace} />}
                       <div
                         role="alert"
                         className="w-full rounded-[var(--radius)] border border-[var(--danger)] bg-[var(--danger-quiet)] p-3.5 text-xs text-[var(--danger)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -1708,6 +1730,7 @@ export function ChatView({
                             className="text-[var(--danger)] hover:bg-[var(--danger-quiet)]"
                           />
                         </div>
+                      </div>
                       </div>
                     );
                   })()
@@ -1755,6 +1778,10 @@ export function ChatView({
                         )}
                       </div>
                     </div>
+
+                    {msg.stats?.trace && !msg.pending && (
+                      <TurnReasoning trace={msg.stats.trace} />
+                    )}
 
                     <div className="text-[15px] leading-[24px] text-[var(--text)] w-full">
                       {msg.content ? (

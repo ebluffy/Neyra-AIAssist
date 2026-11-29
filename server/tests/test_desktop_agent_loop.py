@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 import uuid
 
 import pytest
@@ -296,13 +297,96 @@ class FakeAgent:
         return 'server-tool-ran'
 
 
-def run_turn(agent, registry, m):
+def run_turn(agent, registry, m, brain_trace=None):
+    from core.agent.brain_phase import BRAIN_TRACE
+
     token = ACTIVE_DESKTOP.set((registry, 'owner', str(m.session_id), str(m.device_id)))
+    trace_token = BRAIN_TRACE.set(brain_trace)
     try:
         return asyncio.run(run_brain_tool_phase(agent, user_message='do it', speaker_label='user', vision_caption=None,
                                                 brain_system='sys', lyrics_mode=False, context_data=''))
     finally:
+        BRAIN_TRACE.reset(trace_token)
         ACTIVE_DESKTOP.reset(token)
+
+
+def test_brain_trace_records_tool_result_plan_and_reasoning():
+    from langchain_core.messages import AIMessage as Msg
+
+    from core.agent.brain_phase import _redact_text, _response_reasoning_text, _tool_detail, _tool_status
+
+    assert _tool_detail({"api_key": "sk-secret", "path": "/x", "token": "t"}) == "api_key=***, path=/x, token=***"
+    nested = _tool_detail({"arguments": {"path": "/x", "text": "секрет"}})
+    assert '"text": "***"' in nested and "секрет" not in nested
+    url = _tool_detail({"command": "curl https://x/?token=abc123"})
+    assert "abc123" not in url and "token=***" in url
+    shell = _tool_detail({"command": "TOKEN=secret123 curl"})
+    assert "secret123" not in shell
+    assert "abc.def-123" not in _redact_text("Authorization: Bearer abc.def-123")
+    for text in ("DB_PASSWORD=supersecret", "GITHUB_TOKEN=ghp_abc", "OPENAI_API_KEY=sk-abc",
+                 "mysql --password hunter2 --token abc123", "run --password=hunter2"):
+        redacted = _redact_text(text)
+        assert "supersecret" not in redacted and "ghp_abc" not in redacted
+        assert "sk-abc" not in redacted and "hunter2" not in redacted and "abc123" not in redacted
+    argv = _tool_detail({"argv": ["run", "--token", "S3CRET", "--password", "hunter2"]})
+    assert "S3CRET" not in argv and "hunter2" not in argv and '"run"' in argv
+    prefixed = _tool_detail({"argv": ["run", "--db-password", "hunter2", "--access-token", "S3CRET",
+                                       "--client-secret", "x", "--github-token", "y"]})
+    assert all(secret not in prefixed for secret in ("hunter2", "S3CRET", '"x"', '"y"'))
+    assert "hunter2" not in _redact_text("run --db-password hunter2 --client-secret x")
+    started = time.perf_counter()
+    # Дефисы провоцируют квадратичный перебор старой регулярки; "A"*N — нет.
+    huge = _tool_detail({"blob": "-" * 10_000})
+    assert time.perf_counter() - started < 1.0
+    assert len(huge) <= 300
+    assert "user:pass" not in _tool_detail({"url": "https://user:pass@example.com/x"})
+    assert "example.com" in _tool_detail({"url": "https://user:pass@example.com/x"})
+    assert _tool_status('{"status":"blocked","code":"previous_outcome_unknown"}') == "error"
+    assert _tool_status('{"status":"invalid_draft"}') == "error"
+    assert _tool_status("Ошибка инструмента: boom") == "error"
+    assert _tool_status("Инструмент 'missing' не найден") == "error"
+    assert _tool_status("ok") == "ok"
+    registry, client, m = connect()
+    brain = ScriptedBrain([('client_fs_read', {'arguments': {'path': '/x'}})])
+    agent = FakeAgent(brain, {'mcp_client': {'llm_tool_calls': False}, 'desktop_agent': {'max_steps': 3}})
+    trace: dict = {}
+    out = run_turn(agent, registry, m, trace)
+    assert out == 'done'
+    assert trace['plan'] == 'done'
+    tool = trace['tools'][0]
+    assert tool['name'] == 'client_fs_read'
+    assert tool['status'] == 'ok'
+    assert 'path' in tool['detail'] and 'ui' not in tool['detail']
+    assert tool['duration_ms'] >= 0
+    assert _response_reasoning_text(Msg(content='', additional_kwargs={'reasoning_content': 'думаю'})) == 'думаю'
+    assert _response_reasoning_text(Msg(content=[{'type': 'reasoning', 'reasoning': 'план'}])) == 'план'
+
+
+def test_failed_brain_keeps_collected_reasoning():
+    class Brain:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, tools):
+            bound = self
+
+            class Bound:
+                async def ainvoke(self, messages, **kwargs):
+                    bound.calls += 1
+                    if bound.calls == 1:
+                        return AIMessage(
+                            content='',
+                            additional_kwargs={'reasoning_content': 'думаю'},
+                            tool_calls=[{'id': '1', 'name': 'client_fs_read', 'args': {'path': '/x'}}],
+                        )
+                    raise RuntimeError('boom')
+            return Bound()
+
+    registry, client, m = connect()
+    trace: dict = {}
+    with pytest.raises(Exception):
+        run_turn(FakeAgent(Brain(), {'mcp_client': {'llm_tool_calls': False}, 'desktop_agent': {'max_steps': 3}}), registry, m, trace)
+    assert 'думаю' in trace.get('reasoning', '')
 
 
 def test_step_budget_stops_an_endless_tool_loop():
