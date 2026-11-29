@@ -85,7 +85,7 @@ _WIDE_ROOTS = {
     "/usr", "/var",
 }
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
-MAX_CONCURRENT_CLI = 4
+MAX_CONCURRENT_CLI = 8
 CHARS_PER_TOKEN = 4
 IMAGE_PLACEHOLDER = "[изображение не передано: CLI-провайдер не поддерживает зрение]"
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from core.agent.public_errors import public_chat_error
+from core.agent.public_errors import chat_error_code, public_chat_error
 from core.agent.reply_pipeline import (
     clip_visible_reply,
     log_micro_plan_metrics,
@@ -22,7 +22,37 @@ from core.agent.turn_prep import prepare_turn
 logger = logging.getLogger("neyra.agent.chat")
 
 
-async def run_chat(
+async def run_chat(agent: Any, **kwargs) -> dict:
+    """Run one non-streaming chat turn inside one LLM queue slot."""
+    from core.llm.limits import ProviderBusy, turn_slot
+    from core.text_resources import message_text
+
+    try:
+        async with turn_slot(agent):
+            return await _run_chat(agent, **kwargs)
+    except ProviderBusy:
+        from core.agent.turn_events import internal_uid_for_turn
+
+        agent._publish_chat_turn_failed(
+            internal_user_id=internal_uid_for_turn(
+                agent,
+                discord_user_id=kwargs.get("discord_user_id"),
+                username=kwargs.get("username"),
+                person_id=kwargs.get("person_id"),
+            ),
+            channel_id=kwargs.get("channel_id"),
+            error="provider_busy",
+        )
+        return {
+            "code": "provider_busy",
+            "text": message_text("provider.busy"),
+            "sounds": [],
+            "thoughts": "",
+            "raw": "",
+        }
+
+
+async def _run_chat(
     agent: Any,
     *,
     user_message: str,
@@ -141,6 +171,24 @@ async def run_chat(
                 tools_executed = bool(getattr(e, "tools_executed", False))
                 # Explicit Deep Think and native vision have no fallback: talk would
                 # answer without the requested analysis or image facts.
+                from core.llm.limits import ProviderBusy
+
+                if isinstance(e, ProviderBusy) or isinstance(getattr(e, "__cause__", None), ProviderBusy):
+                    from core.text_resources import message_text
+
+                    agent._publish_chat_turn_failed(
+                        internal_user_id=prep.internal_uid,
+                        channel_id=channel_id,
+                        error=f"brain: {e}",
+                    )
+                    return {
+                        "code": "brain_partial" if tools_executed else "provider_busy",
+                        "text": message_text("brain.partial") if tools_executed else message_text("provider.busy"),
+                        "sounds": [],
+                        "thoughts": "",
+                        "raw": "",
+                        "brain_trace": brain_trace,
+                    }
                 if tools_executed or deep_think or prep.brain_native_vis or brain_mode(agent.config) == "always":
                     from core.agent.brain_phase import BRAIN_DOWN_USER_MESSAGE
                     from core.text_resources import message_text
@@ -194,9 +242,10 @@ async def run_chat(
                 channel_id=channel_id,
                 error=str(e),
             )
+            code = chat_error_code(e)
             return {
-                "code": "generation_failed",
-                "text": public_chat_error({}),
+                "code": code,
+                "text": public_chat_error({"code": code}),
                 "sounds": ["bruh"],
                 "thoughts": "",
                 "raw": "",

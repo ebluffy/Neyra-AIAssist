@@ -4,9 +4,21 @@ from core.text_resources import message_text
 
 
 def public_chat_error(chunk: dict) -> str:
-    if chunk.get("code") == "brain_unavailable":
+    code = chunk.get("code")
+    if code == "brain_unavailable":
         return message_text("brain.unavailable")
+    if code == "brain_partial":
+        return message_text("brain.partial")
+    if code == "provider_busy":
+        return message_text("provider.busy")
     return message_text("reply.failed")
+
+
+def chat_error_code(exc: BaseException) -> str:
+    """Public code for a failed talk/brain call; busy is not a generic failure."""
+    from core.llm.limits import ProviderBusy
+
+    return "provider_busy" if isinstance(exc, ProviderBusy) else "generation_failed"
 
 
 def provider_rate_limit_message() -> str:

@@ -1820,7 +1820,13 @@ def build_app(
 
     @app.get("/v1/llm/activity")
     async def v1_llm_activity(request: Request, limit: int = Query(default=20, ge=1, le=100), _: str = Depends(dep_viewer)):
-        return {"ok": True, "trace_id": _trace_id(request), "data": {"items": activity_for(agent).recent(limit)}}
+        from core.llm.limits import limiter_stats
+
+        data = {"items": activity_for(agent).recent(limit)}
+        limiter = limiter_stats()
+        if limiter is not None:
+            data["limiter"] = limiter
+        return {"ok": True, "trace_id": _trace_id(request), "data": data}
 
     @app.get("/v1/llm/sessions")
     async def v1_llm_sessions(request: Request, _: str = Depends(dep_viewer)):

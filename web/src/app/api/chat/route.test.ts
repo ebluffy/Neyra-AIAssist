@@ -479,6 +479,33 @@ describe('POST /api/chat WebSocket → SSE bridge (no network)', () => {
     expect(socket.close).toHaveBeenCalledOnce();
   });
 
+  it('passes the provider_busy reason through without a generic fallback', async () => {
+    const response = await hello();
+    message({
+      type: 'error',
+      code: 'provider_busy',
+      message: 'Нейра занята: все слоты модели заняты. Попробуйте через несколько секунд.',
+    });
+
+    const responseText = await response.text();
+    expect(responseText).toContain('"code":"provider_busy"');
+    expect(responseText).toContain('Нейра занята');
+    expect(responseText).not.toContain('Ошибка при обработке сообщения');
+  });
+
+  it('passes brain_partial after executed tools through', async () => {
+    const response = await hello();
+    message({
+      type: 'error',
+      code: 'brain_partial',
+      message: 'Планировщик упал, но часть действий могла уже выполниться. Проверьте результат, прежде чем повторять.',
+    });
+
+    const responseText = await response.text();
+    expect(responseText).toContain('"code":"brain_partial"');
+    expect(responseText).toContain('часть действий могла уже выполниться');
+  });
+
   it('passes the core provider rate-limit reason through (wave 3)', async () => {
     const response = await hello();
     message({

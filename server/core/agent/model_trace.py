@@ -661,6 +661,9 @@ def spawn_background(agent, purpose, factory):
                       memory_owner_id=parent.memory_owner_id if parent else None)
 
     async def run():
+        from core.llm.limits import TURN_SLOT
+
+        slot_token = TURN_SLOT.set(None)
         token = ACTIVE_TRACE.set(child)
         guard = MEMORY_JOB.set((hub, generations))
         task = begin_task(agent, purpose)
@@ -680,6 +683,7 @@ def spawn_background(agent, purpose, factory):
             finish(agent, child, status)
             MEMORY_JOB.reset(guard)
             ACTIVE_TRACE.reset(token)
+            TURN_SLOT.reset(slot_token)
     pending = getattr(agent, "_background_jobs", None)
     if pending is None:
         pending = agent._background_jobs = set()
@@ -706,6 +710,29 @@ def traced_background(purpose):
 
 
 async def invoke(agent, llm, messages, *, lane, purpose, images=False, invoker=None, retry_layer=None):
+    from core.llm.limits import DEFAULT_BACKGROUND_TIMEOUT, TURN_SLOT, background_limiter, limiter_for, turn_owner
+
+    current_slot = TURN_SLOT.get()
+    if current_slot is not None and current_slot.active:
+        return await _invoke_unlimited(
+            agent, llm, messages, lane=lane, purpose=purpose, images=images,
+            invoker=invoker, retry_layer=retry_layer,
+        )
+    trace = ACTIVE_TRACE.get()
+    background = agent is None or getattr(trace, "kind", "turn") == "background"
+    limiter = background_limiter() if background else limiter_for(agent)
+    owner = f"bg:{turn_owner() or 'anonymous'}" if background else turn_owner()
+    await limiter.acquire(owner, timeout=DEFAULT_BACKGROUND_TIMEOUT if background else None)
+    try:
+        return await _invoke_unlimited(
+            agent, llm, messages, lane=lane, purpose=purpose, images=images,
+            invoker=invoker, retry_layer=retry_layer,
+        )
+    finally:
+        limiter.release(owner)
+
+
+async def _invoke_unlimited(agent, llm, messages, *, lane, purpose, images=False, invoker=None, retry_layer=None):
     from .responses_talk import ResponsesRetryable
     layer = _retry_layer(retry_layer) or ("empty_reply" if purpose == "empty_reply_retry" else None)
     for attempt in range(2):

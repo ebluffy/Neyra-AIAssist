@@ -319,6 +319,75 @@ def test_deep_think_brain_failure_is_fatal(tmp_path):
         agent.memory_hub.close()
 
 
+def test_deep_think_brain_busy_keeps_provider_busy_code(tmp_path):
+    import asyncio
+
+    from core.agent.brain_phase import BrainPhaseError
+    from core.llm.limits import ProviderBusy
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "deep-busy")
+    agent.config["agent"]["brain"]["mode"] = "auto"
+
+    async def brain(**kwargs):
+        raise BrainPhaseError("busy") from ProviderBusy()
+
+    agent._run_brain_tool_phase = brain
+    try:
+        out = asyncio.run(agent.chat("привет", deep_think=True))
+        assert out["code"] == "provider_busy"
+        assert "занята" in out["text"].lower()
+    finally:
+        agent.memory_hub.close()
+
+
+def test_brain_busy_after_tools_returns_partial_text(tmp_path):
+    import asyncio
+
+    from core.agent.brain_phase import BrainPhaseError
+    from core.llm.limits import ProviderBusy
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "deep-busy-tools")
+    agent.config["agent"]["brain"]["mode"] = "auto"
+
+    async def brain(**kwargs):
+        raise BrainPhaseError("busy", tools_executed=True) from ProviderBusy()
+
+    agent._run_brain_tool_phase = brain
+    try:
+        out = asyncio.run(agent.chat("привет", deep_think=True))
+        assert out["code"] == "brain_partial"
+        assert "часть действий" in out["text"].lower()
+    finally:
+        agent.memory_hub.close()
+
+
+def test_stream_brain_busy_keeps_provider_busy_code(tmp_path):
+    import asyncio
+
+    from core.agent.brain_phase import BrainPhaseError
+    from core.llm.limits import ProviderBusy
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "stream-busy")
+    agent.config["agent"]["brain"]["mode"] = "auto"
+
+    async def brain(**kwargs):
+        raise BrainPhaseError("busy") from ProviderBusy()
+
+    async def collect(stream):
+        return [chunk async for chunk in stream]
+
+    agent._run_brain_tool_phase = brain
+    try:
+        chunks = asyncio.run(collect(agent.chat_stream("привет", deep_think=True)))
+        errors = [c for c in chunks if c.get("type") == "error"]
+        assert errors and errors[-1]["code"] == "provider_busy"
+    finally:
+        agent.memory_hub.close()
+
+
 def test_stream_emits_deep_think_phase_only_when_requested(tmp_path):
     import asyncio
 

@@ -4,5 +4,6 @@
   "reply.empty": "I lost my train of thought for a moment. Please repeat briefly.",
   "reply.failed": "Unable to prepare a reply. Please try again.",
   "discord.command_failed": "Could not complete the command. Please try again.",
-  "provider.rate_limit": "The model provider is rate-limiting requests (429). Please try again later — the limit resets automatically."
+  "provider.rate_limit": "The model provider is rate-limiting requests (429). Please try again later — the limit resets automatically.",
+  "provider.busy": "Neyra is busy: all model slots are taken. Please try again in a few seconds."
 }

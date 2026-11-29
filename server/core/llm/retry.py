@@ -15,6 +15,10 @@ _RATE_LIMIT_RE = re.compile(r"429|rate[\s_-]?limit|too many requests", re.I)
 
 
 def is_retryable_llm_error(exc: BaseException) -> bool:
+    from core.llm.limits import ProviderBusy
+
+    if isinstance(exc, ProviderBusy):
+        return True
     msg = str(exc).lower()
     if _RATE_LIMIT_RE.search(msg):
         return True
