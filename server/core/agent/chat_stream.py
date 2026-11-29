@@ -27,23 +27,23 @@ logger = logging.getLogger("neyra.agent.chat_stream")
 
 async def iter_chat_stream(agent: Any, **kwargs) -> AsyncIterator[dict]:
     """Yield streaming chunks while holding one LLM queue slot for the whole turn."""
+    from core.agent.turn_events import internal_uid_for_turn
     from core.llm.limits import ProviderBusy, turn_slot
     from core.text_resources import message_text
 
+    owner = internal_uid_for_turn(
+        agent,
+        discord_user_id=kwargs.get("discord_user_id"),
+        username=kwargs.get("username"),
+        person_id=kwargs.get("person_id"),
+    )
     try:
-        async with turn_slot(agent):
+        async with turn_slot(agent, owner):
             async for chunk in _iter_chat_stream(agent, **kwargs):
                 yield chunk
     except ProviderBusy:
-        from core.agent.turn_events import internal_uid_for_turn
-
         agent._publish_chat_turn_failed(
-            internal_user_id=internal_uid_for_turn(
-                agent,
-                discord_user_id=kwargs.get("discord_user_id"),
-                username=kwargs.get("username"),
-                person_id=kwargs.get("person_id"),
-            ),
+            internal_user_id=owner,
             channel_id=kwargs.get("channel_id"),
             error="provider_busy",
         )

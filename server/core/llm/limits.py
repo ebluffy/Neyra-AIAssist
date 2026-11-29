@@ -74,16 +74,17 @@ class QueueLimiter:
                 del self._owners[owner]
 
     @staticmethod
-    def _wake(waiter: _Waiter) -> None:
+    def _wake(waiter: _Waiter) -> bool:
         def resolve() -> None:
             if not waiter.future.done():
                 waiter.future.set_result(None)
 
         try:
             waiter.loop.call_soon_threadsafe(resolve)
+            return True
         except RuntimeError:
-            # The loop died while waiting; the caller's cancellation path releases it.
-            pass
+            # The waiter's loop is gone; do not hand out a slot nobody can release.
+            return False
 
     def _dispatch_locked(self) -> None:
         while self._active < self.max_concurrent and self._waiters:
@@ -97,7 +98,10 @@ class QueueLimiter:
                 self._waiters.remove(waiter)
                 waiter.granted = True
                 self._grant_locked(waiter.owner)
-                self._wake(waiter)
+                if not self._wake(waiter):
+                    waiter.granted = False
+                    self._release_locked(waiter.owner)
+                    continue
                 granted = True
                 break
             if not granted:
@@ -212,12 +216,7 @@ def turn_owner() -> str:
         trace = ACTIVE_TRACE.get()
         if trace is None:
             return ""
-        return str(
-            getattr(trace, "memory_owner_id", None)
-            or getattr(trace, "user_id", None)
-            or getattr(trace, "channel_id", None)
-            or ""
-        )
+        return str(getattr(trace, "memory_owner_id", None) or "")
     except Exception:
         return ""
 
@@ -227,14 +226,15 @@ def limiter_stats() -> Optional[dict[str, Any]]:
 
 
 @asynccontextmanager
-async def turn_slot(agent: Any):
+async def turn_slot(agent: Any, owner: str | None = None):
     """Hold one queue slot for the whole turn: brain, tools and talk share it."""
     current = TURN_SLOT.get()
     if current is not None and current.active:
         yield
         return
     limiter = limiter_for(agent)
-    owner = turn_owner()
+    if owner is None:
+        owner = turn_owner()
     await limiter.acquire(owner)
     slot = TurnSlot()
     token = TURN_SLOT.set(slot)

@@ -24,22 +24,22 @@ logger = logging.getLogger("neyra.agent.chat")
 
 async def run_chat(agent: Any, **kwargs) -> dict:
     """Run one non-streaming chat turn inside one LLM queue slot."""
+    from core.agent.turn_events import internal_uid_for_turn
     from core.llm.limits import ProviderBusy, turn_slot
     from core.text_resources import message_text
 
+    owner = internal_uid_for_turn(
+        agent,
+        discord_user_id=kwargs.get("discord_user_id"),
+        username=kwargs.get("username"),
+        person_id=kwargs.get("person_id"),
+    )
     try:
-        async with turn_slot(agent):
+        async with turn_slot(agent, owner):
             return await _run_chat(agent, **kwargs)
     except ProviderBusy:
-        from core.agent.turn_events import internal_uid_for_turn
-
         agent._publish_chat_turn_failed(
-            internal_user_id=internal_uid_for_turn(
-                agent,
-                discord_user_id=kwargs.get("discord_user_id"),
-                username=kwargs.get("username"),
-                person_id=kwargs.get("person_id"),
-            ),
+            internal_user_id=owner,
             channel_id=kwargs.get("channel_id"),
             error="provider_busy",
         )
