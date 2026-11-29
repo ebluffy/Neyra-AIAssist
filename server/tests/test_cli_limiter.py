@@ -372,3 +372,142 @@ def test_background_trace_uses_bg_bucket(tmp_path, monkeypatch):
         asyncio.run(scenario())
     finally:
         agent.memory_hub.close()
+
+
+def test_turn_slot_owner_is_canonical_user_not_anonymous(tmp_path):
+    from core.llm.limits import limiter_for
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "owner-key")
+    agent.config["llm"]["max_concurrent_requests"] = 2
+    agent.config["llm"]["queue_timeout_seconds"] = 1
+
+    async def scenario():
+        limiter = limiter_for(agent)
+        alice = agent._resolve_internal_user_id(None, "alice")
+        await limiter.acquire(alice)
+        try:
+            busy = await agent.chat("привет", username="alice")
+            assert busy["code"] == "provider_busy"
+            bob = await agent.chat("привет", username="bob")
+            assert "code" not in bob
+            alice_stream = [chunk async for chunk in agent.chat_stream("привет", username="alice")]
+            assert any(chunk.get("code") == "provider_busy" for chunk in alice_stream if chunk.get("type") == "error")
+            bob_stream = [chunk async for chunk in agent.chat_stream("привет", username="bob")]
+            assert not any(chunk.get("type") == "error" for chunk in bob_stream)
+        finally:
+            limiter.release(alice)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        agent.memory_hub.close()
+
+
+def test_closed_waiter_loop_returns_slot_to_pool():
+    import time
+
+    from core.llm import limits
+
+    limiter = QueueLimiter(max_concurrent=1, queue_timeout=1)
+    limiter._active = 1
+    limiter._owners["a"] = 1
+    dead_loop = asyncio.new_event_loop()
+    future = dead_loop.create_future()
+    dead_loop.close()
+    limiter._waiters.append(limits._Waiter("b", dead_loop, future, time.monotonic()))
+    limiter.release("a")
+    assert limiter.snapshot()["active"] == 0
+    assert limiter.snapshot()["queued"] == 0
+
+
+def test_turn_owner_never_returns_raw_platform_ids():
+    from core.agent.model_trace import ACTIVE_TRACE, TurnTrace
+    from core.llm.limits import turn_owner
+
+    trace = TurnTrace("discord-snowflake", "desktop:session")
+    token = ACTIVE_TRACE.set(trace)
+    try:
+        assert turn_owner() == ""
+        trace.memory_owner_id = "person-uuid"
+        assert turn_owner() == "person-uuid"
+    finally:
+        ACTIVE_TRACE.reset(token)
+
+
+def test_internal_uid_prefers_trace_memory_owner(tmp_path):
+    from core.agent.model_trace import ACTIVE_TRACE, TurnTrace
+    from core.agent.turn_events import internal_uid_for_turn
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "trace-owner")
+    trace = TurnTrace("discord-snowflake", "desktop:session", memory_owner_id="person-uuid")
+    token = ACTIVE_TRACE.set(trace)
+    try:
+        assert internal_uid_for_turn(agent, discord_user_id="discord-snowflake", username="x") == "person-uuid"
+    finally:
+        ACTIVE_TRACE.reset(token)
+        agent.memory_hub.close()
+
+
+def test_desktop_sessions_of_one_owner_share_queue_key(tmp_path):
+    from core.llm.limits import limiter_for
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "desktop-owner")
+    agent.config["llm"]["max_concurrent_requests"] = 2
+    agent.config["llm"]["queue_timeout_seconds"] = 1
+
+    async def scenario():
+        limiter = limiter_for(agent)
+        owner = agent._resolve_internal_user_id(None, "desktop:alice")
+        await limiter.acquire(owner)
+        try:
+            for channel in ("desktop:s1", "desktop:s2"):
+                out = await agent.chat("привет", username="desktop:alice", channel_id=channel)
+                assert out["code"] == "provider_busy"
+            bob = await agent.chat("привет", username="desktop:bob", channel_id="desktop:s3")
+            assert "code" not in bob
+            alice_stream = [chunk async for chunk in agent.chat_stream("привет", username="desktop:alice", channel_id="desktop:s1")]
+            assert any(chunk.get("code") == "provider_busy" for chunk in alice_stream if chunk.get("type") == "error")
+            bob_stream = [chunk async for chunk in agent.chat_stream("привет", username="desktop:bob", channel_id="desktop:s3")]
+            assert not any(chunk.get("type") == "error" for chunk in bob_stream)
+        finally:
+            limiter.release(owner)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        agent.memory_hub.close()
+
+
+def test_discord_trace_owner_is_canonical_for_chat(tmp_path):
+    from core.llm.limits import limiter_for
+    from offline_support import offline_agent
+
+    agent = offline_agent(tmp_path / "discord-owner")
+    agent.config["llm"]["max_concurrent_requests"] = 2
+    agent.config["llm"]["queue_timeout_seconds"] = 1
+
+    async def scenario():
+        limiter = limiter_for(agent)
+        first = agent._resolve_internal_user_id("discord-test-one", None, None)
+        second = agent._resolve_internal_user_id("discord-test-two", None, None)
+        assert first != second
+        await limiter.acquire(first)
+        try:
+            busy = await agent.chat("привет", discord_user_id="discord-test-one", channel_id="c1")
+            assert busy["code"] == "provider_busy"
+            other = await agent.chat("привет", discord_user_id="discord-test-two", channel_id="c2")
+            assert "code" not in other
+            busy_stream = [chunk async for chunk in agent.chat_stream("привет", discord_user_id="discord-test-one", channel_id="c1")]
+            assert any(chunk.get("code") == "provider_busy" for chunk in busy_stream if chunk.get("type") == "error")
+            other_stream = [chunk async for chunk in agent.chat_stream("привет", discord_user_id="discord-test-two", channel_id="c2")]
+            assert not any(chunk.get("type") == "error" for chunk in other_stream)
+        finally:
+            limiter.release(first)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        agent.memory_hub.close()

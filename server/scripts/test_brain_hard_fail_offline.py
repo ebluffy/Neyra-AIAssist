@@ -87,6 +87,7 @@ async def _run_chat_brain_fail() -> None:
 
     chat_mod.prepare_turn = fake_prepare  # type: ignore[assignment]
     try:
+        agent._resolve_internal_user_id = lambda *args, **kwargs: "offline-user"
         out = await run_chat(
             agent,
             user_message="привет",
@@ -152,6 +153,7 @@ async def _run_stream_brain_fail() -> None:
     stream_mod.prepare_turn = fake_prepare  # type: ignore[assignment]
     chunks: list[dict] = []
     try:
+        agent._resolve_internal_user_id = lambda *args, **kwargs: "offline-user"
         async for chunk in iter_chat_stream(
             agent,
             user_message="привет",
