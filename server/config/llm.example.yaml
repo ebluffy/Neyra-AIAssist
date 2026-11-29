@@ -2,6 +2,13 @@
 # Dual-backend: roles under llm.*; keys only from .env (AIHOPE_API_KEY / OPENROUTER_API_KEY)
 #
 llm:
+  # Глобальная очередь LLM-вызовов: talk/brain/vision всех провайдеров,
+  # не больше max_concurrent_requests слотов; ожидание не дольше
+  # queue_timeout_seconds, один пользователь занимает не больше одного слота.
+  # Фон memory/reflection идёт в bg-бакет того же пула (таймаут 60 с);
+  # после таймаута запись памяти повторяется с backoff.
+  max_concurrent_requests: 6
+  queue_timeout_seconds: 15
   providers:
     aihope:
       base_url: "https://aihope.fun/v1"

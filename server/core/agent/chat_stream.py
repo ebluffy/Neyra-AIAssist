@@ -6,7 +6,7 @@ import logging
 from contextlib import aclosing
 from typing import Any, AsyncIterator, Optional
 
-from core.agent.public_errors import public_chat_error
+from core.agent.public_errors import chat_error_code, public_chat_error
 from core.agent.reasoning_filter import ReasoningFilter
 from core.agent.reply_pipeline import (
     VisibleClipper,
@@ -25,7 +25,37 @@ from core.agent.turn_prep import prepare_turn
 logger = logging.getLogger("neyra.agent.chat_stream")
 
 
-async def iter_chat_stream(
+async def iter_chat_stream(agent: Any, **kwargs) -> AsyncIterator[dict]:
+    """Yield streaming chunks while holding one LLM queue slot for the whole turn."""
+    from core.llm.limits import ProviderBusy, turn_slot
+    from core.text_resources import message_text
+
+    try:
+        async with turn_slot(agent):
+            async for chunk in _iter_chat_stream(agent, **kwargs):
+                yield chunk
+    except ProviderBusy:
+        from core.agent.turn_events import internal_uid_for_turn
+
+        agent._publish_chat_turn_failed(
+            internal_user_id=internal_uid_for_turn(
+                agent,
+                discord_user_id=kwargs.get("discord_user_id"),
+                username=kwargs.get("username"),
+                person_id=kwargs.get("person_id"),
+            ),
+            channel_id=kwargs.get("channel_id"),
+            error="provider_busy",
+        )
+        yield {
+            "type": "error",
+            "code": "provider_busy",
+            "text": message_text("provider.busy"),
+            "sounds": [],
+        }
+
+
+async def _iter_chat_stream(
     agent: Any,
     *,
     user_message: str,
@@ -161,6 +191,24 @@ async def iter_chat_stream(
                 # A tool-loop may have already changed the PC/memory before it failed.
                 tools_executed = bool(getattr(e, "tools_executed", False))
                 # Explicit Deep Think and native vision cannot fall back silently.
+                from core.llm.limits import ProviderBusy
+
+                if isinstance(e, ProviderBusy) or isinstance(getattr(e, "__cause__", None), ProviderBusy):
+                    from core.text_resources import message_text
+
+                    agent._publish_chat_turn_failed(
+                        internal_user_id=prep.internal_uid,
+                        channel_id=channel_id,
+                        error=f"brain: {err_str}",
+                    )
+                    yield {
+                        "type": "error",
+                        "code": "brain_partial" if tools_executed else "provider_busy",
+                        "text": message_text("brain.partial") if tools_executed else message_text("provider.busy"),
+                        "sounds": [],
+                        "brain_trace": brain_trace,
+                    }
+                    return
                 if tools_executed or deep_think or prep.brain_native_vis or brain_mode(agent.config) == "always":
                     from core.agent.brain_phase import BRAIN_DOWN_USER_MESSAGE
                     from core.text_resources import message_text
@@ -368,7 +416,8 @@ async def iter_chat_stream(
                             channel_id=channel_id,
                             error=str(e2),
                         )
-                        yield {"type": "error", "code": "generation_failed", "text": public_chat_error({}), "rate_limit": is_rate_limit_error(e2)}
+                        code = chat_error_code(e2)
+                        yield {"type": "error", "code": code, "text": public_chat_error({"code": code}), "rate_limit": is_rate_limit_error(e2)}
                         return
             elif yielded_chunk_count > 0:
                 salvaged_error = e
@@ -379,7 +428,8 @@ async def iter_chat_stream(
                     channel_id=channel_id,
                     error=err_str,
                 )
-                yield {"type": "error", "code": "generation_failed", "text": public_chat_error({}), "rate_limit": is_rate_limit_error(e)}
+                code = chat_error_code(e)
+                yield {"type": "error", "code": code, "text": public_chat_error({"code": code}), "rate_limit": is_rate_limit_error(e)}
                 return
 
         if salvaged_error is not None:

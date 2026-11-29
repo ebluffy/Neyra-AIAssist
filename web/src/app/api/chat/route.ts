@@ -33,12 +33,14 @@ const SAFE_ERROR_MESSAGES: Record<string, string> = {
   context_length_exceeded: 'Превышена максимальная длина контекста диалога.',
   chat_error: 'Ошибка при обработке сообщения в ядре.',
   provider_rate_limit: 'Провайдер моделей ограничил запросы. Попробуйте позже — лимит сбрасывается автоматически.',
+  provider_busy: 'Нейра занята: все слоты модели заняты. Попробуйте через несколько секунд.',
+  brain_partial: 'Планировщик упал, но часть действий могла уже выполниться. Проверьте результат, прежде чем повторять.',
   idle_timeout: 'Превышено время ожидания ответа ядра.',
 };
 
 // Только эти коды ядра несут публичный текст, который можно показать как есть.
 // Для остальных сообщение ядра может содержать внутренние детали — заменяем.
-const USER_FACING_CORE_CODES = new Set(['provider_rate_limit', 'brain_unavailable']);
+const USER_FACING_CORE_CODES = new Set(['provider_rate_limit', 'provider_busy', 'brain_unavailable', 'brain_partial']);
 
 function getSafeErrorMessage(code: string): string {
   return SAFE_ERROR_MESSAGES[code] || 'Ошибка при обработке сообщения в ядре.';

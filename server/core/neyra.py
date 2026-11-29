@@ -790,7 +790,7 @@ class NeyraAgent:
                 speaker_name=speaker_name,
                 deep_think=deep_think,
             )
-            status = "failed" if out.get("code") in ("brain_unavailable", "generation_failed") else None
+            status = "failed" if out.get("code") in ("brain_unavailable", "brain_partial", "generation_failed", "provider_busy") else None
             if trace.talk_session is not None and status is None:
                 trace.talk_session.commit(self, out.get("text", ""))
             return {**out, "model_trace": finish(self, trace, status)}

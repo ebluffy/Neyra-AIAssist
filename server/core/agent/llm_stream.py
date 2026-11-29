@@ -69,6 +69,30 @@ def visible_chunk_text(chunk: Any) -> str:
 async def astream_text_with_fallback(
     agent: Any, messages: list[Any], *, llm: Any = None, retry_layer: str | None = None
 ) -> AsyncIterator[Any]:
+    from core.llm.limits import TURN_SLOT, limiter_for, turn_owner
+
+    current_slot = TURN_SLOT.get()
+    if current_slot is not None and current_slot.active:
+        async for chunk in _astream_text_with_fallback_impl(
+            agent, messages, llm=llm, retry_layer=retry_layer
+        ):
+            yield chunk
+        return
+    limiter = limiter_for(agent)
+    owner = turn_owner()
+    await limiter.acquire(owner)
+    try:
+        async for chunk in _astream_text_with_fallback_impl(
+            agent, messages, llm=llm, retry_layer=retry_layer
+        ):
+            yield chunk
+    finally:
+        limiter.release(owner)
+
+
+async def _astream_text_with_fallback_impl(
+    agent: Any, messages: list[Any], *, llm: Any = None, retry_layer: str | None = None
+) -> AsyncIterator[Any]:
     """Streaming call with first-token timeout guard and one retry on the same model."""
     model = llm or agent.llm_talk
     first_timeout = max(0.1, float(getattr(agent, "primary_first_token_timeout", 8.0)))

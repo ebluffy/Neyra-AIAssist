@@ -61,6 +61,15 @@ so `medium` defaults to `high` and `off`/`default` add no variant. Override with
 `mcp_client.llm_tool_calls` or `desktop_agent.enabled` the core refuses to start
 until brain uses another provider.
 
+The LLM queue is global: `llm.max_concurrent_requests` (1–8, default 6) is how
+many talk/brain/vision calls run at once (CLI and HTTP); `llm.queue_timeout_seconds` (1–120, default 15)
+is how long a turn waits for a free slot. One user occupies at most one slot; the
+queue is capped at 200 turns, and waiting longer than the timeout returns the
+public `provider_busy` error. Background memory/reflection calls use a `bg:` bucket in the same pool with a
+60 s timeout. They occupy the same slots: when the pool is full, a turn waits
+or gets `provider_busy`, and memory writes are retried with backoff. Metrics (`active`, `queued`, `oldest_wait_seconds`) are exposed by
+`/v1/llm/activity`.
+
 ## Changing the conversation mode
 
 Set `agent.conversation_mode` in `server/config/agent.yaml` and restart, or apply it without restarting using an admin Bearer/dashboard session and `POST /v1/config/update`:

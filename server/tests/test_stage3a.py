@@ -147,7 +147,9 @@ def test_activity_api_auth_privacy_and_limit(client, app, auth_headers):
     for role in ("viewer", "maint", "admin"):
         r = client.get("/v1/llm/activity", headers=auth_headers[role])
         assert r.status_code == 200
-        assert r.json()["data"]["items"] == []
+        data = r.json()["data"]
+        assert data["items"] == []
+        assert {"active", "queued", "oldest_wait_seconds"} <= set(data["limiter"])
     assert client.get("/v1/llm/activity").status_code == 401
     assert client.get("/v1/llm/activity?limit=201", headers=auth_headers["admin"]).status_code == 422
 
