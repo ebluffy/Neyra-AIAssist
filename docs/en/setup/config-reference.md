@@ -7,6 +7,7 @@
 - `assistant` — `name`, `persona_path` / `appearance_path` (persona pack), `system_prompt` fallback
 - `paths.data_dir` — runtime data root (default `server/data` from repo root; override `NEYRA_DATA_DIR`)
 - `agent.fast_path` — regex allowlist for home commands (off by default; publishes `home.*`; multi-client e2e → Stage 3+)
+- `agent.brain.mode` — `auto` (brain only for tools/native vision/Deep Think), `off` (brain only for explicit Deep Think and native vision, no tool-intent) or `always` (every turn). Default `auto`.
 - `agent.conversation_mode` in `server/config/agent.yaml` — global talk style: `default` (unchanged persona), `brief`, `detailed`, `technical`, or `no_jokes`. Missing means `default`; unknown values and incorrect types are rejected.
 - Layer files under `server/config/` — defaults: `server/config/*.example.yaml`; full keys: `python server/scripts/regen_config_keys_md.py` from the repo root (prints to stdout):
   - `llm.yaml` — per-role **`talk_model`**, **`brain_model`**, **`memory_model`**, **`vision_model`** with **`provider`**; providers under **`llm.providers.<name>`**. No top-level `BACKEND` / `openrouter:` / `vision:`.
@@ -38,6 +39,36 @@ diary context are owner/channel scoped. Legacy persona_in_brain and
 persona_brain_max_chars are ignored: persona belongs to talk. Gateways that
 support streamed usage can opt in with
 `llm.providers.<name>.capabilities.supports_stream_usage: true`.
+
+If the gateway has no `/v1/responses`, set
+`llm.providers.<name>.capabilities.supports_responses: false`. Talk then uses
+`/chat/completions`, persona warmup does not start, and `GET /v1/llm/sessions`
+reports `warmup_state: unsupported`. A manual warmup answers 409
+`responses_unsupported`. The default is `true`. The strings `"false"`/`"no"`/`0`
+also mean false; unrecognized values are ignored with a warning.
+
+The OpenCode CLI provider is enabled with `kind: cli`, `cli: opencode`,
+`experimental: true`, and `cli_path` to a verified version. Keep the binary in
+`<paths.data_dir>/cli-runtime/provider-runtimes/opencode/<platform>/<version>`:
+OpenBot manages its own `provider-runtimes` and may remove that copy on update.
+The core runs it in `bwrap`, strips tools from the request, and passes vision-lane images through
+`opencode run -f`. Reasoning is set per role with
+`llm.<role>_model.thinking_effort: "off"|low|medium|high|max`; `off`/`on` are
+YAML 1.1 booleans, so quote `off`. OpenCode takes the variant in the model id
+(`provider/model#variant`); DeepSeek exposes low/high/max,
+so `medium` defaults to `high` and `off`/`default` add no variant. Override with
+`llm.providers.<name>.variants`. Brain on CLI has no tools: with
+`mcp_client.llm_tool_calls` or `desktop_agent.enabled` the core refuses to start
+until brain uses another provider.
+
+The LLM queue is global: `llm.max_concurrent_requests` (1–8, default 6) is how
+many talk/brain/vision calls run at once (CLI and HTTP); `llm.queue_timeout_seconds` (1–120, default 15)
+is how long a turn waits for a free slot. One user occupies at most one slot; the
+queue is capped at 200 turns, and waiting longer than the timeout returns the
+public `provider_busy` error. Background memory/reflection calls use a `bg:` bucket in the same pool with a
+60 s timeout. They occupy the same slots: when the pool is full, a turn waits
+or gets `provider_busy`, and memory writes are retried with backoff. Metrics (`active`, `queued`, `oldest_wait_seconds`) are exposed by
+`/v1/llm/activity`.
 
 ## Changing the conversation mode
 

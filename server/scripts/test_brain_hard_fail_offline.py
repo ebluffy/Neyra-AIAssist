@@ -64,7 +64,7 @@ async def _run_chat_brain_fail() -> None:
 
     prep = _prep()
     agent = SimpleNamespace(
-        config={},
+        config={"agent": {"brain": {"mode": "always"}}},
         _run_brain_tool_phase=AsyncMock(side_effect=_brain),
         _ainvoke_text_with_fallback=AsyncMock(side_effect=_talk),
         _publish_chat_turn_failed=MagicMock(),
@@ -87,6 +87,7 @@ async def _run_chat_brain_fail() -> None:
 
     chat_mod.prepare_turn = fake_prepare  # type: ignore[assignment]
     try:
+        agent._resolve_internal_user_id = lambda *args, **kwargs: "offline-user"
         out = await run_chat(
             agent,
             user_message="привет",
@@ -124,7 +125,7 @@ async def _run_stream_brain_fail() -> None:
 
     prep = _prep()
     agent = SimpleNamespace(
-        config={},
+        config={"agent": {"brain": {"mode": "always"}}},
         _run_brain_tool_phase=AsyncMock(side_effect=_brain),
         _astream_text_with_fallback=_astream,
         _publish_chat_turn_failed=MagicMock(),
@@ -152,6 +153,7 @@ async def _run_stream_brain_fail() -> None:
     stream_mod.prepare_turn = fake_prepare  # type: ignore[assignment]
     chunks: list[dict] = []
     try:
+        agent._resolve_internal_user_id = lambda *args, **kwargs: "offline-user"
         async for chunk in iter_chat_stream(
             agent,
             user_message="привет",
@@ -182,7 +184,7 @@ async def _run_brain_phase_raises() -> None:
             raise RuntimeError("luna_http_500")
 
     agent = SimpleNamespace(
-        config={},
+        config={"agent": {"brain": {"mode": "always"}}},
         short_memory=SimpleNamespace(get_history=lambda: []),
         tools={},
         llm_brain=BoomLLM(),

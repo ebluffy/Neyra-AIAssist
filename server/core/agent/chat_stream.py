@@ -6,7 +6,7 @@ import logging
 from contextlib import aclosing
 from typing import Any, AsyncIterator, Optional
 
-from core.agent.public_errors import public_chat_error
+from core.agent.public_errors import chat_error_code, public_chat_error
 from core.agent.reasoning_filter import ReasoningFilter
 from core.agent.reply_pipeline import (
     VisibleClipper,
@@ -18,13 +18,44 @@ from core.agent.reply_pipeline import (
     visible_token_budget,
 )
 from core.agent.talk_messages import build_talk_messages, build_talk_system_prompt
+from core.agent.chat_log import origin_from_discord_context
 from core.agent.turn_finalize import finalize_successful_turn
 from core.agent.turn_prep import prepare_turn
 
 logger = logging.getLogger("neyra.agent.chat_stream")
 
 
-async def iter_chat_stream(
+async def iter_chat_stream(agent: Any, **kwargs) -> AsyncIterator[dict]:
+    """Yield streaming chunks while holding one LLM queue slot for the whole turn."""
+    from core.agent.turn_events import internal_uid_for_turn
+    from core.llm.limits import ProviderBusy, turn_slot
+    from core.text_resources import message_text
+
+    owner = internal_uid_for_turn(
+        agent,
+        discord_user_id=kwargs.get("discord_user_id"),
+        username=kwargs.get("username"),
+        person_id=kwargs.get("person_id"),
+    )
+    try:
+        async with turn_slot(agent, owner):
+            async for chunk in _iter_chat_stream(agent, **kwargs):
+                yield chunk
+    except ProviderBusy:
+        agent._publish_chat_turn_failed(
+            internal_user_id=owner,
+            channel_id=kwargs.get("channel_id"),
+            error="provider_busy",
+        )
+        yield {
+            "type": "error",
+            "code": "provider_busy",
+            "text": message_text("provider.busy"),
+            "sounds": [],
+        }
+
+
+async def _iter_chat_stream(
     agent: Any,
     *,
     user_message: str,
@@ -36,6 +67,11 @@ async def iter_chat_stream(
     lyrics_marker: str,
     avatar_url: Optional[str] = None,
     discord_context=None,
+    person_id: Optional[str] = None,
+    progress: bool = False,
+    model: Optional[str] = None,
+    speaker_name: Optional[str] = None,
+    deep_think: bool = False,
 ) -> AsyncIterator[dict]:
     """Yield token/error/done chunks for streaming chat."""
     try:
@@ -51,8 +87,13 @@ async def iter_chat_stream(
             vision_images=vision_images,
             lyrics_marker=lyrics_marker,
             source="chat_stream",
+            person_id=person_id,
+            origin=origin_from_discord_context(discord_context),
+            speaker_name=speaker_name,
         )
         if fp is not None:
+            if progress:
+                yield {"type": "phase", "phase": "answer"}
             text = str(fp.get("text") or "")
             if text:
                 yield {"type": "token", "text": text}
@@ -71,6 +112,8 @@ async def iter_chat_stream(
             raise
         logger.warning("fast_path (stream) failed (soft, continue brain): %s", fp_e)
 
+    if progress:
+        yield {"type": "phase", "phase": "retrieval"}
     prep = await prepare_turn(
         agent,
         user_message=user_message,
@@ -83,6 +126,9 @@ async def iter_chat_stream(
         log_lane="stream",
         avatar_url=avatar_url,
         discord_context=discord_context,
+        person_id=person_id,
+        model=model,
+        speaker_name=speaker_name,
     )
     try:
         try:
@@ -102,39 +148,97 @@ async def iter_chat_stream(
             logger.warning("session_archive stm_threshold failed (soft): %s", thr_e)
 
         caption_ok = (prep.attached_caption or "").strip()
-        try:
-            brain_context = await agent._run_brain_tool_phase(
-                user_message=user_message,
-                speaker_label=prep.speaker_label,
-                vision_caption=caption_ok or None,
-                vision_images=vision_images if prep.brain_native_vis else None,
-                brain_system=prep.brain_sys,
-                **({"context_data": prep.brain_data} if getattr(prep, "brain_data", "") else {}),
-                **({"discord_context": prep.discord_context} if getattr(prep, "discord_context", None) is not None else {}),
-                lyrics_mode=prep.lyrics_mode,
-            )
-        except Exception as e:
-            from core.agent.brain_phase import BRAIN_DOWN_USER_MESSAGE
+        from core.agent.brain_policy import brain_mode, should_run_brain, tools_available
 
-            err_str = (str(e) or "").strip() or type(e).__name__
-            logger.error("Brain phase (stream) failed — abort talk: %s", e)
-            agent._publish_chat_turn_failed(
-                internal_user_id=prep.internal_uid,
-                channel_id=channel_id,
-                error=f"brain: {err_str}",
-            )
-            yield {
-                "type": "error",
-                "code": "brain_unavailable",
-                "text": BRAIN_DOWN_USER_MESSAGE,
-                "sounds": ["bruh"],
-            }
-            return
+        run_brain, brain_reason = should_run_brain(
+            agent,
+            prep,
+            deep_think=deep_think,
+            user_message=user_message,
+            vision_images=vision_images,
+        )
+        brain_context = ""
+        brain_trace: dict = {}
+        if not run_brain:
+            logger.debug("Brain skipped | reason=%s", brain_reason)
+            if tools_available(agent):
+                from core.text_resources import prompt_text
 
+                brain_context = prompt_text("talk.tools_not_called")
+        else:
+            brain_trace["mode"] = brain_reason
+            if progress:
+                yield {"type": "phase", "phase": "deep_think" if deep_think else "plan"}
+            try:
+                from core.agent.brain_phase import BRAIN_TRACE
+
+                trace_token = BRAIN_TRACE.set(brain_trace)
+                try:
+                    brain_context = await agent._run_brain_tool_phase(
+                        user_message=user_message,
+                        speaker_label=prep.speaker_label,
+                        vision_caption=caption_ok or None,
+                        vision_images=vision_images if prep.brain_native_vis else None,
+                        brain_system=prep.brain_sys,
+                        **({"context_data": prep.brain_data} if getattr(prep, "brain_data", "") else {}),
+                        **({"discord_context": prep.discord_context} if getattr(prep, "discord_context", None) is not None else {}),
+                        lyrics_mode=prep.lyrics_mode,
+                    )
+                finally:
+                    BRAIN_TRACE.reset(trace_token)
+            except Exception as e:
+                err_str = (str(e) or "").strip() or type(e).__name__
+                # A tool-loop may have already changed the PC/memory before it failed.
+                tools_executed = bool(getattr(e, "tools_executed", False))
+                # Explicit Deep Think and native vision cannot fall back silently.
+                from core.llm.limits import ProviderBusy
+
+                if isinstance(e, ProviderBusy) or isinstance(getattr(e, "__cause__", None), ProviderBusy):
+                    from core.text_resources import message_text
+
+                    agent._publish_chat_turn_failed(
+                        internal_user_id=prep.internal_uid,
+                        channel_id=channel_id,
+                        error=f"brain: {err_str}",
+                    )
+                    yield {
+                        "type": "error",
+                        "code": "brain_partial" if tools_executed else "provider_busy",
+                        "text": message_text("brain.partial") if tools_executed else message_text("provider.busy"),
+                        "sounds": [],
+                        "brain_trace": brain_trace,
+                    }
+                    return
+                if tools_executed or deep_think or prep.brain_native_vis or brain_mode(agent.config) == "always":
+                    from core.agent.brain_phase import BRAIN_DOWN_USER_MESSAGE
+                    from core.text_resources import message_text
+
+                    logger.error("Brain phase (stream) failed — abort talk: %s", e)
+                    agent._publish_chat_turn_failed(
+                        internal_user_id=prep.internal_uid,
+                        channel_id=channel_id,
+                        error=f"brain: {err_str}",
+                    )
+                    yield {
+                        "type": "error",
+                        "code": "brain_unavailable",
+                        "text": message_text("brain.partial") if tools_executed else BRAIN_DOWN_USER_MESSAGE,
+                        "sounds": ["bruh"],
+                        "brain_trace": brain_trace,
+                    }
+                    return
+                from core.text_resources import prompt_text
+
+                logger.warning("Brain phase (stream) failed (auto, continue talk-only): %s", e)
+                brain_context = prompt_text("talk.tools_unavailable")
+
+        if progress:
+            yield {"type": "phase", "phase": "answer"}
         system_prompt = build_talk_system_prompt(agent, prep, brain_context=brain_context)
-        stream_llm = agent.llm_talk
+        from core.agent.llm_setup import talk_model_for
+        stream_llm = talk_model_for(agent, model)
         if prep.lyrics_mode:
-            stream_llm = agent.llm_talk.bind(
+            stream_llm = stream_llm.bind(
                 max_tokens=max(agent.reply_max_tokens, agent.lyrics_reply_max_tokens)
             )
         from core.agent.talk_sessions import responses_talk_model
@@ -145,7 +249,7 @@ async def iter_chat_stream(
                 "Зрение: %s, изображений=%s | talk_model=%s",
                 mode,
                 len(vision_images),
-                getattr(agent, "llm_talk_model", agent.llm_model),
+                model or getattr(agent, "llm_talk_model", agent.llm_model),
             )
 
         messages = build_talk_messages(
@@ -161,7 +265,7 @@ async def iter_chat_stream(
         reasoning_filter = ReasoningFilter()
         raw_chunk_count = 0
         yielded_chunk_count = 0
-        from core.agent.model_trace import ACTIVE_TRACE
+        from core.agent.model_trace import ACTIVE_TRACE, is_rate_limit_error
         trace = ACTIVE_TRACE.get()
 
         def reset_hidden_attempt():
@@ -312,7 +416,8 @@ async def iter_chat_stream(
                             channel_id=channel_id,
                             error=str(e2),
                         )
-                        yield {"type": "error", "code": "generation_failed", "text": public_chat_error({})}
+                        code = chat_error_code(e2)
+                        yield {"type": "error", "code": code, "text": public_chat_error({"code": code}), "rate_limit": is_rate_limit_error(e2)}
                         return
             elif yielded_chunk_count > 0:
                 salvaged_error = e
@@ -323,7 +428,8 @@ async def iter_chat_stream(
                     channel_id=channel_id,
                     error=err_str,
                 )
-                yield {"type": "error", "code": "generation_failed", "text": public_chat_error({})}
+                code = chat_error_code(e)
+                yield {"type": "error", "code": code, "text": public_chat_error({"code": code}), "rate_limit": is_rate_limit_error(e)}
                 return
 
         if salvaged_error is not None:
@@ -367,6 +473,7 @@ async def iter_chat_stream(
             saved_facts=prep.saved_facts,
             source="chat_stream",
             stm_trimmed=context_exceeded,
+            origin=origin_from_discord_context(discord_context),
         )
         log_micro_plan_metrics(agent)
         logger.debug("Стрим завершён | sounds=%s | len=%s", sounds, len(clean_text))
@@ -377,6 +484,7 @@ async def iter_chat_stream(
             "sounds": sounds,
             "thoughts": thoughts,
             "raw": raw_response,
+            "brain_trace": brain_trace,
         }
     finally:
         try:

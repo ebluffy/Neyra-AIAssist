@@ -7,6 +7,7 @@
 - `assistant` — `name`, `persona_path` / `appearance_path` (persona pack), `system_prompt` как fallback
 - `paths.data_dir` — корень runtime-данных (default `server/data` от корня репо; override — `NEYRA_DATA_DIR`)
 - `agent.fast_path` — allowlist команд умного дома (выкл. по умолчанию; публикует `home.*`; multi-client e2e — Этап 3+)
+- `agent.brain.mode` — `auto` (brain только при инструментах/native vision/Deep Think), `off` (brain только при явном Deep Think и native vision, без tool-intent) или `always` (каждый ход). По умолчанию `auto`.
 - `agent.conversation_mode` в `server/config/agent.yaml` — глобальный стиль talk-ответов: `default` (persona без изменений), `brief` (кратко), `detailed` (подробно), `technical` (технически), `no_jokes` (без шуток/сарказма). Отсутствующий ключ равнозначен `default`; неизвестные значения и неверные типы отклоняются.
 - Слои в `server/config/` — defaults: `server/config/*.example.yaml`; полный список ключей: `python server/scripts/regen_config_keys_md.py` из корня репозитория (вывод в stdout):
   - `llm.yaml` — по ролям **`talk_model`**, **`brain_model`**, **`memory_model`**, **`vision_model`** с **`provider`**; провайдеры — **`llm.providers.<name>`**. Без top-level `BACKEND` / `openrouter:` / `vision:`.
@@ -39,6 +40,38 @@ headers и ключ берутся из общей конфигурации пр
 Legacy `assistant.persona_in_brain` и `persona_brain_max_chars` игнорируются:
 persona принадлежит talk. Streaming usage включается только для поддерживающего
 шлюза: `llm.providers.<name>.capabilities.supports_stream_usage: true`.
+
+Если шлюз не поддерживает `/v1/responses`, задайте
+`llm.providers.<name>.capabilities.supports_responses: false`. Тогда talk идёт
+через `/chat/completions`, прогрев persona не запускается, а
+`GET /v1/llm/sessions` показывает `warmup_state: unsupported`. Ручной прогрев в
+этом случае отвечает 409 `responses_unsupported`. Значение по умолчанию —
+`true`. Строки `"false"`/`"no"`/`0` тоже понимаются как false, нераспознанное
+значение игнорируется с warning.
+
+CLI-провайдер OpenCode включается блоком `kind: cli`, `cli: opencode`,
+`experimental: true` и путём `cli_path` к проверенной версии. Бинарь держите
+в `<paths.data_dir>/cli-runtime/provider-runtimes/opencode/<platform>/<version>`:
+OpenBot управляет своим `provider-runtimes` и может удалить копию при
+обновлении. Ядро запускает его в `bwrap`, инструменты вырезаются из запроса,
+а картинки vision-лейна
+передаются через `opencode run -f`. Уровень рассуждения задаётся в роли:
+`llm.<role>_model.thinking_effort: "off"|low|medium|high|max`; `off`/`on` в YAML
+1.1 — булевы значения, поэтому `off` пишите в кавычках. OpenCode принимает
+variant в модели (`provider/model#variant`); для DeepSeek доступны low/high/max,
+поэтому `medium` по умолчанию ведёт в `high`, а `off`/`default` не добавляют
+variant. Переопределение — `llm.providers.<name>.variants`. Brain на CLI не
+умеет инструменты: при `mcp_client.llm_tool_calls` или `desktop_agent.enabled`
+ядро откажется стартовать, пока brain не переведут на другой провайдер.
+
+Очередь LLM глобальная: `llm.max_concurrent_requests` (1–8, по умолчанию 6) —
+сколько вызовов talk/brain/vision идёт одновременно (CLI и HTTP); `llm.queue_timeout_seconds` (1–120,
+по умолчанию 15) — сколько ход ждёт свободный слот. Один пользователь занимает
+не больше одного слота; при переполнении очередь ограничена 200 ходами, а
+ожидание дольше таймаута даёт публичную ошибку `provider_busy`. Фоновые memory/reflection-вызовы идут в бакет `bg:` того же пула с таймаутом
+60 с. Они занимают те же слоты: если пул заполнен фоном, ход ждёт или получает
+`provider_busy`, а запись памяти после таймаута повторяется с backoff. Метрики (`active`, `queued`,
+`oldest_wait_seconds`) отдаёт `/v1/llm/activity`.
 
 ## Переключение режима общения
 

@@ -87,3 +87,14 @@ def publish_chat_turn_failed(
             },
         )
     )
+
+
+def internal_uid_for_turn(agent, *, discord_user_id=None, username=None, person_id=None) -> str:
+    """Canonical person id for chat.turn_failed, including a busy turn that never started."""
+    from core.agent.model_trace import ACTIVE_TRACE
+
+    trace = ACTIVE_TRACE.get()
+    owner = getattr(trace, "memory_owner_id", None) if trace is not None else None
+    if owner:
+        return str(owner)
+    return str(agent._resolve_internal_user_id(discord_user_id, username, person_id))
