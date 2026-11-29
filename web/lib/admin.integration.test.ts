@@ -401,7 +401,7 @@ describe.skipIf(!RUN)('админ-панель на PostgreSQL', () => {
     expect(unlimited.data.expiresAt).toBeNull();
     for (let index = 0; index < 2; index++) {
       const signUp = await authCall('/sign-up/email', {
-        email: uniqueEmail(`unlimited-${index}`), password: 'unlimited-pw-12', name: `u${index}`, invite: unlimited.token,
+        email: uniqueEmail(`unlimited-${index}`), password: 'unlimited-pw-12', name: `u${index}`, invite: unlimited.token, // gitleaks:allow
       });
       expect(signUp.response.status).toBe(200);
     }
