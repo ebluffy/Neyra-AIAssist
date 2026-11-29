@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   TurnStatsFooter,
   callsLabel,
@@ -61,5 +61,108 @@ describe('turn stats footer', () => {
   it('renders nothing when no lane has timing', () => {
     const { container } = render(<TurnStatsFooter stats={{ duration_ms: 10, llm_ms: 0, lanes: {} }} />);
     expect(container.innerHTML).toBe('');
+  });
+});
+
+
+describe('turn stats dismissal', () => {
+  it('closes the lane dropdown on an outside pointer but not on an inside one', () => {
+    const { container } = render(<TurnStatsFooter stats={stats} />);
+    const details = container.querySelector('details')!;
+    fireEvent.click(screen.getByText('Использовано'));
+    fireEvent(details, new Event('toggle', { bubbles: true }));
+    expect(details.open).toBe(true);
+    fireEvent.pointerDown(screen.getByText('Мозг'));
+    expect(details.open).toBe(true);
+    fireEvent.pointerDown(document.body);
+    expect(details.open).toBe(false);
+  });
+
+  it('closes the lane dropdown on Escape and returns focus to the summary', () => {
+    const { container } = render(<TurnStatsFooter stats={stats} />);
+    const details = container.querySelector('details')!;
+    const summary = screen.getByText('Использовано');
+    fireEvent.click(summary);
+    fireEvent(details, new Event('toggle', { bubbles: true }));
+    summary.focus();
+    fireEvent.keyDown(summary, { key: 'Escape' });
+    expect(details.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+  });
+});
+
+
+describe('turn stats escape layering', () => {
+  it('ignores Escape when focus is outside the details', () => {
+    const { container } = render(<TurnStatsFooter stats={stats} />);
+    const details = container.querySelector('details')!;
+    const summary = screen.getByText('Использовано');
+    fireEvent.click(summary);
+    fireEvent(details, new Event('toggle', { bubbles: true }));
+    expect(details.open).toBe(true);
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    outside.focus();
+    fireEvent.keyDown(outside, { key: 'Escape' });
+    expect(details.open).toBe(true);
+    outside.remove();
+  });
+
+  it('does not steal Escape from an open modal', () => {
+    const { container } = render(<TurnStatsFooter stats={stats} />);
+    const details = container.querySelector('details')!;
+    const summary = screen.getByText('Использовано');
+    fireEvent.click(summary);
+    fireEvent(details, new Event('toggle', { bubbles: true }));
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+    summary.focus();
+    fireEvent.keyDown(summary, { key: 'Escape' });
+    expect(details.open).toBe(true);
+    modal.remove();
+  });
+
+  it('does not subscribe to document events while closed', () => {
+    const add = vi.spyOn(document, 'addEventListener');
+    render(<TurnStatsFooter stats={stats} />);
+    const calls = add.mock.calls.map(([name]) => name);
+    expect(calls).not.toContain('pointerdown');
+    expect(calls).not.toContain('keydown');
+    add.mockRestore();
+  });
+});
+
+
+describe('turn stats escape propagation', () => {
+  it('stops the escape from reaching window handlers', () => {
+    const windowSpy = vi.fn();
+    window.addEventListener('keydown', windowSpy);
+    try {
+      const { container } = render(<TurnStatsFooter stats={stats} />);
+      const details = container.querySelector('details')!;
+      const summary = screen.getByText('Использовано');
+      fireEvent.click(summary);
+      fireEvent(details, new Event('toggle', { bubbles: true }));
+      summary.focus();
+      fireEvent.keyDown(summary, { key: 'Escape' });
+      expect(details.open).toBe(false);
+      expect(windowSpy).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', windowSpy);
+    }
+  });
+
+  it('lets escape reach window handlers when the dropdown is closed', () => {
+    const windowSpy = vi.fn();
+    window.addEventListener('keydown', windowSpy);
+    try {
+      render(<TurnStatsFooter stats={stats} />);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(windowSpy).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', windowSpy);
+    }
   });
 });

@@ -57,7 +57,7 @@ export function TurnReasoning({ trace }: { trace: TurnTrace }) {
   const hasBody = Boolean(trace.reasoning || trace.plan || tools.length);
   if (!hasBody) return null;
   return (
-    <details className="relative group mb-1.5" data-testid="turn-reasoning">
+    <details className="group mb-1.5" data-testid="turn-reasoning">
       <summary className="list-none cursor-pointer inline-flex items-center gap-1 rounded px-1 -ml-1 text-[11px] leading-4 text-[var(--text-subtle)] hover:bg-[var(--surface-3)] hover:text-[var(--text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
         <Sparkles size={11} aria-hidden="true" />
         Размышление
@@ -68,7 +68,7 @@ export function TurnReasoning({ trace }: { trace: TurnTrace }) {
         )}
         <ChevronDown size={11} aria-hidden="true" className="transition-transform group-open:rotate-180" />
       </summary>
-      <div className="absolute left-0 z-20 mt-1 w-[min(560px,calc(100vw-2rem))] max-h-[360px] overflow-y-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-2)] p-3 shadow-lg">
+      <div className="mt-1.5 w-full max-h-[420px] overflow-y-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-2)] p-3">
         {trace.mode && (
           <div className="mb-2 text-[10px] uppercase tracking-wide text-[var(--text-subtle)]">
             {MODE_LABELS[trace.mode]}
@@ -76,30 +76,30 @@ export function TurnReasoning({ trace }: { trace: TurnTrace }) {
         )}
         {trace.reasoning && (
           <section className="mb-2 last:mb-0">
-            <h4 className="mb-1 text-[11px] font-medium text-[var(--text)]">Рассуждение</h4>
-            <pre className="whitespace-pre-wrap break-words font-sans text-[11px] leading-4 text-[var(--text-muted)]">
+            <h4 className="mb-1 text-[12px] font-medium text-[var(--text)]">Рассуждение</h4>
+            <pre className="whitespace-pre-wrap break-words font-sans text-[12px] leading-5 text-[var(--text-muted)]">
               {trace.reasoning}
             </pre>
           </section>
         )}
         {trace.plan && (
           <section className="mb-2 last:mb-0">
-            <h4 className="mb-1 text-[11px] font-medium text-[var(--text)]">План</h4>
-            <pre className="whitespace-pre-wrap break-words font-sans text-[11px] leading-4 text-[var(--text-muted)]">
+            <h4 className="mb-1 text-[12px] font-medium text-[var(--text)]">План</h4>
+            <pre className="whitespace-pre-wrap break-words font-sans text-[12px] leading-5 text-[var(--text-muted)]">
               {trace.plan}
             </pre>
           </section>
         )}
         {tools.length > 0 && (
           <section>
-            <h4 className="mb-1 text-[11px] font-medium text-[var(--text)]">Инструменты</h4>
+            <h4 className="mb-1 text-[12px] font-medium text-[var(--text)]">Инструменты</h4>
             <ul className="flex flex-col gap-1">
               {tools.map((tool, index) => {
                 const meta = tool.status ? STATUS_META[tool.status] : null;
                 return (
                   <li
                     key={`${tool.name}-${index}`}
-                    className="flex items-start justify-between gap-3 text-[11px] leading-4"
+                    className="flex items-start justify-between gap-3 text-[12px] leading-5"
                   >
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate text-[var(--text)]" title={tool.name}>

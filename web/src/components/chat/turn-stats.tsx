@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { useDismissDetails } from '../ui/use-dismiss-details';
 import type { TurnStats } from '@neyra/contracts';
 
 const LANES: { key: keyof TurnStats['lanes']; label: string }[] = [
@@ -43,6 +44,11 @@ export function formatTokensPerSecond(value?: number): string {
 }
 
 export function TurnStatsFooter({ stats }: { stats: TurnStats }) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  useDismissDetails(detailsRef, open, close);
+
   if (!stats || typeof stats.duration_ms !== 'number' || !stats.lanes || typeof stats.lanes !== 'object') return null;
   const lanes = LANES.filter((lane) => stats.lanes[lane.key]);
   if (!lanes.length) return null;
@@ -53,7 +59,7 @@ export function TurnStatsFooter({ stats }: { stats: TurnStats }) {
       <span>{total}</span>
       {speed && <span aria-hidden="true">·</span>}
       {speed && <span>{speed}</span>}
-      <details className="relative group">
+      <details ref={detailsRef} className="relative group" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary className="list-none cursor-pointer inline-flex items-center gap-1 rounded px-1 -mx-1 hover:bg-[var(--surface-3)] hover:text-[var(--text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
           Использовано
           <ChevronDown size={11} aria-hidden="true" className="transition-transform group-open:rotate-180" />
