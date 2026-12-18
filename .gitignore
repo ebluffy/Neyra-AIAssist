@@ -24,6 +24,7 @@ Diplom.md
 .venv_rvc/
 .venv_mcp/
 .venv-mcp/
+.venv-llm/
 __pycache__/
 *.pyc
 *.pyo
@@ -199,3 +200,36 @@ web/data/
 
 # Скриншоты дизайн-прогонов: бинарные артефакты, живут в CI-артефактах, не в git.
 web/docs/ui-shots/
+.kaggle/
+**/kaggle.json
+**/access_token
+docs/llm-finetune/kaggle/out/
+*.gguf
+docs/llm-finetune/kaggle/kernel/*.jsonl
+
+# Neyra Talk Kaggle v1
+docs/llm-finetune/kaggle/out_v1/
+docs/llm-finetune/kaggle/.venv-prep/
+docs/llm-finetune/kaggle/dataset_v1/*.jsonl
+
+# Neyra Talk weights / checkpoints (never commit)
+*.safetensors
+**/checkpoints/
+**/merged_fp16/
+**/adapter/
+docs/llm-finetune/kaggle/kernel_v3/output/
+docs/llm-finetune/kaggle/out_v2/
+
+# Local artifacts & secrets
+.env_*
+!.env.example
+.agent/
+.codegraph/
+.tmp-nemotron/
+docs/llm-finetune/**/__pycache__/
+docs/llm-finetune/dataset_v2/.pydeps/
+docs/llm-finetune/dataset_v2/logs/
+docs/llm-finetune/dataset_v2/artifacts/
+docs/llm-finetune/dataset_v2/.memory/
+docs/llm-finetune/dataset_v2/_neyra_creds.py
+docs/llm-finetune/external_v1/raw/
