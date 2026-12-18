@@ -1,0 +1,132 @@
+{
+  "roles": {
+    "gen_a": {
+      "provider": "oc",
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+    "gen_b": {
+      "provider": "oc",
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+    "judge": {
+      "provider": "oc",
+      "model": "opencode-go/qwen3.8-flash#none"
+    }
+  },
+  "plusvibe_roles": 0,
+  "jobs": 20,
+  "accepted": 13,
+  "rejected": 6,
+  "accept_rate": 0.7,
+  "c2_jobs": 6,
+  "c2_rejected": 3,
+  "c2_reject_rate": 0.5,
+  "order_violations": 0,
+  "lookahead_rejects": 3,
+  "axis_histograms": {
+    "natural_ru": {
+      "4": 6,
+      "5": 8
+    },
+    "persona_tone": {
+      "4": 3,
+      "5": 11
+    },
+    "fact_honesty": {
+      "4": 3,
+      "5": 11
+    },
+    "tone_state": {
+      "4": 2,
+      "5": 12
+    }
+  },
+  "gates": {
+    "qwen_template": {
+      "status": "PASS",
+      "ok": 13,
+      "n": 13,
+      "escape_hits": 0,
+      "sample_errors": []
+    },
+    "per_example": {
+      "status": "PASS",
+      "n_errors": 0,
+      "sample": []
+    },
+    "c1_order": {
+      "status": "PASS",
+      "violations": 0
+    },
+    "uniq_assistant": {
+      "status": "PASS",
+      "value": 1.0
+    },
+    "uniq_user": {
+      "status": "PASS",
+      "value": 1.0
+    },
+    "reply_freq": {
+      "status": "PASS",
+      "over_0_2pct": 0,
+      "multi_persona": 0
+    },
+    "query_uniq": {
+      "status": "PASS",
+      "uniq": 1.0,
+      "max_repeat": 1
+    },
+    "length_bands": {
+      "status": "FAIL",
+      "1_5": 0.3721,
+      "6_25": 0.4419,
+      "26_60": 0.186,
+      "over_80": 0.0
+    },
+    "eval_leak": {
+      "status": "PASS",
+      "user_exact": 0,
+      "user_8gram": 0
+    },
+    "contract_mix": {
+      "status": "PASS",
+      "c1": 11,
+      "c2": 2,
+      "c2_share": 0.1538
+    }
+  },
+  "usage": {
+    "requests": 62,
+    "prompt_tokens": 301504,
+    "completion_tokens": 188754,
+    "total_tokens": 490258,
+    "by_model": {
+      "opencode-go/deepseek-v4.1-flash": {
+        "requests": 48,
+        "prompt_tokens": 301344,
+        "completion_tokens": 187084
+      },
+      "opencode-go/qwen3.8-flash#none": {
+        "requests": 14,
+        "prompt_tokens": 160,
+        "completion_tokens": 1670
+      }
+    }
+  },
+  "forecast": {
+    "target_train": 2700,
+    "target_eval": 300,
+    "projected_requests": 13286,
+    "projected_tokens": 105055286
+  },
+  "categories": {
+    "persona_chat": 8,
+    "brain_paraphrase": 3,
+    "boundary_neg": 1,
+    "safety": 1
+  },
+  "paths": {
+    "C1": 11,
+    "C2": 2
+  }
+}
